@@ -1,9 +1,34 @@
 @import "tailwindcss";
 
+@custom-variant dark (&:where(.dark, .dark *));
+
 @theme {
-  --font-display: "Bricolage Grotesque", system-ui, sans-serif;
-  --font-sans: "Plus Jakarta Sans", system-ui, sans-serif;
-  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+  --font-display: "Geist", "Inter", system-ui, -apple-system, sans-serif;
+  --font-sans: "Geist", "Inter", system-ui, -apple-system, sans-serif;
+  --font-mono: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --color-stage: #09090b;
+  --color-panel: #111113;
+  --color-elevated: #18181b;
+  --color-hover: #222226;
+  --color-accent: #f59e0b;
+}
+
+:root {
+  --background: #09090b;
+  --foreground: #fafafa;
+  --panel: #111114;
+  --card: #18181b;
+  --card-hover: #222226;
+  --border-hairline: rgba(255, 255, 255, 0.09);
+  --muted-foreground: #b4b4be;
+  --subtle-foreground: #8a8a96;
+  --primary: #f59e0b;
+  --primary-foreground: #09090b;
+  --semantic-positive: #10b981;
+  --semantic-negative: #f43f5e;
+  --semantic-duo: #e4e4e7;
+  --semantic-secret: #a855f7;
 }
 
 @layer base {
@@ -16,8 +41,15 @@
     padding: 0;
     overflow: hidden;
     font-family: var(--font-sans);
-    background-color: #101319;
-    color: #f4f2ee;
+    background-color: var(--background);
+    color: var(--foreground);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  select option {
+    background-color: #111113;
+    color: #fafafa;
   }
 }
 
@@ -25,30 +57,30 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* Subtle custom scrollbars for HUD panels */
+/* Studio Dark subtle neutral scrollbars */
 ::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+  width: 5px;
+  height: 5px;
 }
 ::-webkit-scrollbar-track {
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: rgba(244, 242, 238, 0.16);
-  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.12);
+  border-radius: 9999px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(244, 242, 238, 0.28);
+  background: rgba(255, 255, 255, 0.22);
 }
 
 @keyframes floatDeltaUp {
   0% {
     opacity: 0;
-    transform: translateY(8px) scale(0.9);
+    transform: translateY(8px) scale(0.92);
   }
   18% {
     opacity: 1;
-    transform: translateY(-2px) scale(1.06);
+    transform: translateY(-2px) scale(1.04);
   }
   75% {
     opacity: 1;
@@ -56,7 +88,7 @@
   }
   100% {
     opacity: 0;
-    transform: translateY(-32px) scale(0.96);
+    transform: translateY(-30px) scale(0.96);
   }
 }
 
@@ -66,15 +98,23 @@
 
 @keyframes speakerWave {
   0% {
-    opacity: 0.85;
-    transform: scale(0.82);
+    opacity: 0.75;
+    transform: scale(0.84);
   }
   100% {
     opacity: 0;
-    transform: scale(1.85);
+    transform: scale(1.8);
   }
 }
 
 .animate-speaker-wave {
   animation: speakerWave 1.8s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-float-delta,
+  .animate-speaker-wave,
+  .animate-pulse {
+    animation: none !important;
+  }
 }

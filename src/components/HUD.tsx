@@ -30,7 +30,6 @@ import {
   Sliders,
   Smile,
   Sparkles,
-  Tv,
   Upload,
   UserPen,
   Users,
@@ -42,7 +41,8 @@ import {
   Vote,
   Zap,
 } from 'lucide-react';
-import { useMemo, useRef, useState } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   buildTurnSummary,
   getShortResidentName,
@@ -64,6 +64,7 @@ import type {
 } from '../simulation/types';
 import type { CameraPreset } from './House3D';
 import { RelationshipWeb } from './RelationshipWeb';
+import { Button } from './ui/button';
 
 export type SidebarTab = 'feed' | 'morador' | 'teia' | 'diretor';
 type FeedCategoryFilter =
@@ -81,6 +82,7 @@ interface HUDProps {
   selectedResidentId: string | null;
   activeTab: SidebarTab;
   sidebarOpen: boolean;
+  sidebarWidth: number;
   unreadCount: number;
   turnError: string | null;
   isMuted: boolean;
@@ -98,6 +100,7 @@ interface HUDProps {
   onSelectResident: (id: string) => void;
   onChangeTab: (tab: SidebarTab) => void;
   onToggleSidebar: () => void;
+  onResizeSidebar: (width: number) => void;
   onTriggerDirectorEvent: (
     type: DirectorEvent['type'],
     title: string,
@@ -127,6 +130,7 @@ export interface BroadcastBottomDockProps {
   onToggleDirectorTv: () => void;
   onSelectCameraPreset: (preset: CameraPreset) => void;
   onToggleBubbles: () => void;
+  onSelectBeat?: (index: number) => void;
   onPrevBeat: () => void;
   onNextBeat: () => void;
   onToggleBeatPause: () => void;
@@ -151,29 +155,28 @@ const FEED_FILTER_BUTTONS: { id: FeedCategoryFilter; label: string }[] = [
   { id: 'eventos', label: 'Eventos' },
 ];
 
-const GLASS_SURFACE =
-  'bg-[#0d1424]/78 backdrop-blur-xl border-white/10 shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]';
+const STUDIO_ISLAND =
+  'bg-[#111114]/82 backdrop-blur-xl border border-white/[0.09] shadow-[0_16px_48px_rgba(0,0,0,0.55),inset_0_1px_0_rgba(255,255,255,0.08)]';
 
 function renderActionIcon(action?: FeedEntry['action']) {
   switch (action) {
     case 'falar':
-      return <MessageCircle className="h-4 w-4 shrink-0 text-amber-400" />;
+      return <MessageCircle className="h-3.5 w-3.5 shrink-0 text-[#B4B4BE]" />;
     case 'sussurrar':
-      return <Lock className="h-4 w-4 shrink-0 text-violet-300" />;
+      return <Lock className="h-3.5 w-3.5 shrink-0 text-[#A855F7]" />;
     case 'comer':
-      return <Utensils className="h-4 w-4 shrink-0 text-amber-300" />;
+      return <Utensils className="h-3.5 w-3.5 shrink-0 text-[#B4B4BE]" />;
     case 'dormir':
-      return <Moon className="h-4 w-4 shrink-0 text-sky-300" />;
+      return <Moon className="h-3.5 w-3.5 shrink-0 text-[#B4B4BE]" />;
     case 'andar':
-      return <Footprints className="h-4 w-4 shrink-0 text-[#9aa4b8]" />;
+      return <Footprints className="h-3.5 w-3.5 shrink-0 text-[#8A8A96]" />;
     default:
-      return <Sparkles className="h-4 w-4 shrink-0 text-[#9aa4b8]" />;
+      return <Sparkles className="h-3.5 w-3.5 shrink-0 text-[#8A8A96]" />;
   }
 }
 
 /**
- * Rendered inside <main> so both the TV Caption Strip and the single-line
- * Camera Bar stay centered within the 3D stage without overlapping the sidebar.
+ * Broadcast TV Lower-Third + Floating Camera Dock over the full-bleed 3D stage.
  */
 export function BroadcastBottomDock({
   directorTvMode,
@@ -185,6 +188,7 @@ export function BroadcastBottomDock({
   onToggleDirectorTv,
   onSelectCameraPreset,
   onToggleBubbles,
+  onSelectBeat,
   onPrevBeat,
   onNextBeat,
   onToggleBeatPause,
@@ -192,61 +196,99 @@ export function BroadcastBottomDock({
 }: BroadcastBottomDockProps) {
   const activeBeat = beats[activeBeatIndex] ?? null;
   const totalBeats = beats.length;
+  const activeCameraId = directorTvMode ? 'director' : cameraPreset;
 
   return (
-    <div className="pointer-events-none absolute inset-x-3 bottom-3 z-20 flex flex-col items-center gap-2">
-      {/* Refined Glassmorphism TV Caption Strip (14px text, up to 3 lines — never clips speeches or announcements) */}
+    <div className="pointer-events-none flex flex-col items-center gap-2">
+      {/* Broadcast TV Lower-Third Scene Capsule */}
       {activeBeat && (
         <div
           aria-live="polite"
-          className={`pointer-events-auto flex w-full max-w-[880px] items-center gap-3 rounded-2xl border px-4 py-2.5 shadow-2xl ${GLASS_SURFACE}`}
+          data-testid="broadcast-lower-third"
+          className={`pointer-events-auto flex w-full max-w-[820px] items-center gap-3 rounded-2xl px-3.5 py-2.5 ${STUDIO_ISLAND}`}
         >
-          {/* Scene Counter + Room */}
-          <div className="flex shrink-0 items-center gap-2 font-mono text-xs font-semibold tracking-wide uppercase tabular-nums">
-            <span
-              className={`h-2 w-2 rounded-full ${
-                directorTvMode && !beatPaused
-                  ? 'bg-[#f59e0b]'
-                  : 'bg-[#64748b]'
-              }`}
-            />
-            <span className="text-[#fbbf24]">
-              {totalBeats > 1
-                ? `CENA ${activeBeatIndex + 1}/${totalBeats}`
-                : 'AO VIVO'}
-            </span>
-            <span className="text-white/25">·</span>
-            <span className="text-[#c5cee0]">
-              {ROOMS[activeBeat.roomId]?.shortName ?? 'Casa'}
-            </span>
+          {/* Room Tag + Segmented Horizontal Scene Progress Bar */}
+          <div className="flex shrink-0 flex-col justify-center gap-1.5">
+            <div className="flex items-center gap-1.5 font-mono text-[10px] font-semibold tracking-[0.09em] text-[#B4B4BE] uppercase">
+              <span
+                className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                  directorTvMode && !beatPaused
+                    ? 'bg-[#F59E0B]'
+                    : 'bg-[#8A8A96]'
+                }`}
+              />
+              <span>{ROOMS[activeBeat.roomId]?.shortName ?? 'Casa'}</span>
+            </div>
+
+            {totalBeats > 1 ? (
+              <div
+                role="group"
+                aria-label={`Cena ${activeBeatIndex + 1} de ${totalBeats}`}
+                data-testid="scene-progress-bar"
+                className="flex items-center gap-1"
+              >
+                {beats.map((beat, idx) => {
+                  const isCurrent = idx === activeBeatIndex;
+                  const isPast = idx < activeBeatIndex;
+                  return (
+                    <button
+                      key={beat.id}
+                      type="button"
+                      onClick={() => onSelectBeat?.(idx)}
+                      aria-label={`Ir para cena ${idx + 1} de ${totalBeats}`}
+                      aria-current={isCurrent ? 'step' : undefined}
+                      className="group flex h-2.5 items-center py-0.5 focus:outline-none"
+                    >
+                      <span
+                        className={`block h-1 rounded-full transition-all duration-200 ${
+                          isCurrent
+                            ? 'w-5 bg-[#F59E0B]'
+                            : isPast
+                              ? 'w-3 bg-white/35 group-hover:bg-white/60'
+                              : 'w-3 bg-white/14 group-hover:bg-white/35'
+                        }`}
+                      />
+                    </button>
+                  );
+                })}
+              </div>
+            ) : (
+              <span className="font-mono text-[10px] font-medium tracking-wider text-[#8A8A96] uppercase">
+                AO VIVO
+              </span>
+            )}
           </div>
 
-          <span className="h-5 w-px shrink-0 bg-white/12" aria-hidden="true" />
+          <span className="h-7 w-px shrink-0 bg-white/[0.09]" aria-hidden="true" />
 
-          {/* Speaker + 14px Caption (line-clamp-3 prevents truncating speeches up to 140 chars & full alerts) */}
+          {/* Speaker + Speech + Compact Semantic Delta Pill */}
           <div className="min-w-0 flex-1">
-            <p className="line-clamp-3 text-[13.5px] leading-snug whitespace-normal break-words">
+            <p
+              className={`${
+                activeBeat.speech.length > 115 ? 'line-clamp-3' : 'line-clamp-2'
+              } text-[13px] leading-snug whitespace-normal break-words`}
+            >
               {activeBeat.primaryResidentId ? (
                 <button
                   type="button"
                   onClick={() => onSelectResident(activeBeat.primaryResidentId!)}
-                  className="mr-1.5 inline-flex items-center gap-1.5 align-baseline font-semibold text-[#f8f6f0] hover:text-[#fbbf24]"
+                  className="mr-1.5 inline-flex items-center gap-1.5 align-baseline font-semibold text-[#FAFAFA] transition-colors hover:text-[#F59E0B]"
                 >
                   <span
-                    className="inline-block h-2.5 w-2.5 rounded-full"
+                    className="inline-block h-2 w-2 rounded-full"
                     style={{ backgroundColor: activeBeat.speakerColor }}
                   />
                   <span>{activeBeat.speakerName}:</span>
                 </button>
               ) : (
-                <span className="mr-1.5 font-semibold text-amber-300">
+                <span className="mr-1.5 font-semibold text-[#F59E0B]">
                   {activeBeat.speakerName}:
                 </span>
               )}
 
               {activeBeat.kind === 'whisper' && (
-                <span className="mr-1.5 inline-flex items-center gap-1 rounded-md border border-violet-400/35 bg-[#23143d]/85 px-1.5 py-0.5 align-middle font-mono text-xs font-semibold text-violet-200 uppercase">
-                  <Lock className="h-3.5 w-3.5" />
+                <span className="mr-1.5 inline-flex items-center gap-1 rounded-full bg-[#A855F7]/15 px-1.5 py-0.5 font-mono text-[10px] font-medium tracking-wider text-[#C084FC] uppercase align-baseline">
+                  <Lock className="h-2.5 w-2.5" />
                   Segredo
                 </span>
               )}
@@ -254,10 +296,8 @@ export function BroadcastBottomDock({
               <span
                 className={
                   activeBeat.kind === 'whisper'
-                    ? 'italic text-violet-100'
-                    : activeBeat.kind === 'director'
-                      ? 'text-amber-100'
-                      : 'text-[#f1efe9]'
+                    ? 'italic text-[#FAFAFA]/92'
+                    : 'text-[#FAFAFA]/92'
                 }
               >
                 {activeBeat.kind === 'whisper' || activeBeat.kind === 'speech'
@@ -267,10 +307,11 @@ export function BroadcastBottomDock({
 
               {activeBeat.deltaAffinity !== 0 && activeBeat.targetName && (
                 <span
-                  className={`ml-2 inline-block rounded-md px-1.5 py-0.5 align-middle font-mono text-xs font-semibold tabular-nums ${
+                  data-testid="lower-third-delta-pill"
+                  className={`ml-2 inline-flex items-center rounded-full px-2 py-0.5 align-baseline font-mono text-[11px] font-medium tabular-nums ${
                     activeBeat.deltaAffinity > 0
-                      ? 'bg-emerald-500/18 text-emerald-300'
-                      : 'bg-rose-500/18 text-rose-300'
+                      ? 'bg-emerald-500/15 text-emerald-400'
+                      : 'bg-rose-500/15 text-rose-400'
                   }`}
                 >
                   {activeBeat.targetName}{' '}
@@ -282,7 +323,7 @@ export function BroadcastBottomDock({
             </p>
           </div>
 
-          {/* Prev / Pause / Next Scene Controls */}
+          {/* Discrete Circular < || > Playback Controls */}
           {totalBeats > 1 && (
             <div className="flex shrink-0 items-center gap-1">
               <button
@@ -290,21 +331,21 @@ export function BroadcastBottomDock({
                 onClick={onPrevBeat}
                 aria-label="Cena anterior"
                 title="Cena anterior"
-                className="rounded-lg p-1.5 text-[#b8c2d6] transition-colors hover:bg-white/10 hover:text-white"
+                className="flex h-7 w-7 items-center justify-center rounded-full border border-white/[0.09] bg-white/[0.04] text-[#B4B4BE] transition-colors hover:border-white/20 hover:bg-white/[0.1] hover:text-[#FAFAFA]"
               >
-                <ChevronLeft className="h-4 w-4" />
+                <ChevronLeft className="h-3.5 w-3.5" />
               </button>
               <button
                 type="button"
                 onClick={onToggleBeatPause}
                 aria-label={beatPaused ? 'Retomar cenas' : 'Pausar cena'}
                 title={beatPaused ? 'Retomar cenas' : 'Pausar cena'}
-                className="rounded-lg p-1.5 text-[#b8c2d6] transition-colors hover:bg-white/10 hover:text-white"
+                className="flex h-7 w-7 items-center justify-center rounded-full border border-white/[0.09] bg-white/[0.04] text-[#B4B4BE] transition-colors hover:border-white/20 hover:bg-white/[0.1] hover:text-[#FAFAFA]"
               >
                 {beatPaused ? (
-                  <Play className="h-4 w-4" />
+                  <Play className="h-3.5 w-3.5" />
                 ) : (
-                  <Pause className="h-4 w-4" />
+                  <Pause className="h-3.5 w-3.5" />
                 )}
               </button>
               <button
@@ -312,39 +353,53 @@ export function BroadcastBottomDock({
                 onClick={onNextBeat}
                 aria-label="Próxima cena"
                 title="Próxima cena"
-                className="rounded-lg p-1.5 text-[#b8c2d6] transition-colors hover:bg-white/10 hover:text-white"
+                className="flex h-7 w-7 items-center justify-center rounded-full border border-white/[0.09] bg-white/[0.04] text-[#B4B4BE] transition-colors hover:border-white/20 hover:bg-white/[0.1] hover:text-[#FAFAFA]"
               >
-                <ChevronRight className="h-4 w-4" />
+                <ChevronRight className="h-3.5 w-3.5" />
               </button>
             </div>
           )}
         </div>
       )}
 
-      {/* Single-Line Compact Glass Camera Bar */}
+      {/* Floating Centered Camera Dock with Motion layoutId */}
       <nav
         aria-label="Câmeras e modo de visualização"
-        className={`pointer-events-auto flex h-10 max-w-full flex-nowrap items-center gap-1 overflow-x-auto whitespace-nowrap rounded-xl border px-1.5 shadow-xl ${GLASS_SURFACE}`}
+        className={`pointer-events-auto flex h-10 max-w-full flex-nowrap items-center gap-0.5 overflow-x-auto whitespace-nowrap rounded-full px-1.5 ${STUDIO_ISLAND}`}
       >
         <button
           type="button"
           onClick={onToggleDirectorTv}
           aria-pressed={directorTvMode}
-          className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-semibold transition-colors whitespace-nowrap ${
+          className={`relative inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full px-3 text-xs font-medium transition-colors whitespace-nowrap ${
             directorTvMode
-              ? 'bg-[#f59e0b]/20 text-[#fcd34d] ring-1 ring-inset ring-[#f59e0b]/45'
-              : 'text-[#b8c2d6] hover:bg-white/10 hover:text-white'
+              ? 'text-[#FAFAFA]'
+              : 'text-[#B4B4BE] hover:text-[#FAFAFA]'
           }`}
         >
-          {directorTvMode ? (
-            <Tv className="h-4 w-4" />
-          ) : (
-            <Compass className="h-4 w-4" />
+          {activeCameraId === 'director' && (
+            <motion.span
+              layoutId="camera-dock-active"
+              transition={{ type: 'spring', stiffness: 460, damping: 36 }}
+              className="absolute inset-0 rounded-full border border-white/[0.11] bg-white/[0.11]"
+            />
           )}
-          {directorTvMode ? 'Diretor TV' : 'Visão Livre'}
+          <span className="relative z-10 inline-flex items-center gap-1.5">
+            {directorTvMode ? (
+              <>
+                <span className="h-1.5 w-1.5 rounded-full bg-[#F59E0B]" />
+                Diretor TV
+              </>
+            ) : (
+              <>
+                <Compass className="h-3.5 w-3.5" />
+                Visão Livre
+              </>
+            )}
+          </span>
         </button>
 
-        <span className="mx-0.5 h-4 w-px shrink-0 bg-white/12" aria-hidden="true" />
+        <span className="mx-1 h-4 w-px shrink-0 bg-white/[0.09]" aria-hidden="true" />
 
         {CAMERA_BUTTONS.map((btn) => {
           const isActive = !directorTvMode && cameraPreset === btn.id;
@@ -353,30 +408,37 @@ export function BroadcastBottomDock({
               key={btn.id}
               type="button"
               onClick={() => onSelectCameraPreset(btn.id)}
-              className={`shrink-0 rounded-lg px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
+              className={`relative inline-flex h-7 shrink-0 items-center rounded-full px-2.5 text-xs font-medium transition-colors whitespace-nowrap ${
                 isActive
-                  ? 'bg-white/14 text-[#f8f6f0]'
-                  : 'text-[#c5cee0] hover:bg-white/10 hover:text-white'
+                  ? 'text-[#FAFAFA]'
+                  : 'text-[#B4B4BE] hover:text-[#FAFAFA]'
               }`}
             >
-              {btn.label}
+              {isActive && (
+                <motion.span
+                  layoutId="camera-dock-active"
+                  transition={{ type: 'spring', stiffness: 460, damping: 36 }}
+                  className="absolute inset-0 rounded-full border border-white/[0.11] bg-white/[0.11]"
+                />
+              )}
+              <span className="relative z-10">{btn.label}</span>
             </button>
           );
         })}
 
-        <span className="mx-0.5 h-4 w-px shrink-0 bg-white/12" aria-hidden="true" />
+        <span className="mx-1 h-4 w-px shrink-0 bg-white/[0.09]" aria-hidden="true" />
 
         <button
           type="button"
           onClick={onToggleBubbles}
           aria-pressed={showBubbles}
-          className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
+          className={`inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full px-3 text-xs font-medium transition-colors whitespace-nowrap ${
             showBubbles
-              ? 'bg-white/14 text-[#f8f6f0]'
-              : 'text-[#8e99b0] hover:text-[#f8f6f0]'
+              ? 'bg-white/[0.09] text-[#FAFAFA]'
+              : 'text-[#8A8A96] hover:bg-white/[0.06] hover:text-[#FAFAFA]'
           }`}
         >
-          <MessageSquare className="h-4 w-4" />
+          <MessageSquare className="h-3.5 w-3.5" />
           Balões
         </button>
       </nav>
@@ -392,6 +454,7 @@ export function HUD({
   selectedResidentId,
   activeTab,
   sidebarOpen,
+  sidebarWidth,
   unreadCount,
   turnError,
   isMuted,
@@ -409,6 +472,7 @@ export function HUD({
   onSelectResident,
   onChangeTab,
   onToggleSidebar,
+  onResizeSidebar,
   onTriggerDirectorEvent,
   onLeakEntry,
   onStartVote,
@@ -427,6 +491,7 @@ export function HUD({
   const [customFormError, setCustomFormError] = useState('');
   const [importStatus, setImportStatus] = useState('');
   const [confirmReset, setConfirmReset] = useState(false);
+  const [isResizing, setIsResizing] = useState(false);
 
   const activeResidents = useMemo(
     () => getActiveResidents(house.residents),
@@ -438,6 +503,27 @@ export function HUD({
   const [lockRoomId, setLockRoomId] = useState<'quarto_a' | 'sala_aviso'>(
     'quarto_a',
   );
+
+  // Desktop left-edge drag resize for the floating right inspector panel (accounts for right-3 = 12px)
+  useEffect(() => {
+    if (!isResizing) return;
+    const handlePointerMove = (e: PointerEvent) => {
+      onResizeSidebar(window.innerWidth - 12 - e.clientX);
+    };
+    const handlePointerUp = () => {
+      setIsResizing(false);
+    };
+    document.body.style.cursor = 'col-resize';
+    document.body.style.userSelect = 'none';
+    window.addEventListener('pointermove', handlePointerMove);
+    window.addEventListener('pointerup', handlePointerUp);
+    return () => {
+      document.body.style.cursor = '';
+      document.body.style.userSelect = '';
+      window.removeEventListener('pointermove', handlePointerMove);
+      window.removeEventListener('pointerup', handlePointerUp);
+    };
+  }, [isResizing, onResizeSidebar]);
 
   const resolvedBanquetId = activeResidents.some((r) => r.id === banquetTargetId)
     ? banquetTargetId
@@ -543,65 +629,74 @@ export function HUD({
 
   const isLiveMode = house.mode !== 'offline';
 
-  const summaryBadgeClass =
+  const summaryDotClass =
     turnSummary.tone === 'tension'
-      ? 'border-rose-400/30 bg-rose-950/35 text-rose-100'
+      ? 'bg-[#F43F5E]'
       : turnSummary.tone === 'alliance'
-        ? 'border-emerald-400/30 bg-emerald-950/35 text-emerald-100'
+        ? 'bg-[#10B981]'
         : turnSummary.tone === 'secret'
-          ? 'border-violet-400/35 bg-[#23143d]/80 text-violet-100'
+          ? 'bg-[#A855F7]'
           : turnSummary.tone === 'event'
-            ? 'border-amber-400/35 bg-amber-950/35 text-amber-100'
-            : 'border-white/10 bg-white/[0.04] text-[#dbe2ef]';
+            ? 'bg-[#F59E0B]'
+            : 'bg-[#8A8A96]';
 
   const summaryTagClass =
     turnSummary.tone === 'tension'
-      ? 'text-rose-300'
+      ? 'text-[#F43F5E]'
       : turnSummary.tone === 'alliance'
-        ? 'text-emerald-300'
+        ? 'text-[#10B981]'
         : turnSummary.tone === 'secret'
-          ? 'text-violet-300'
+          ? 'text-[#C084FC]'
           : turnSummary.tone === 'event'
-            ? 'text-amber-300'
-            : 'text-[#9aa4b8]';
+            ? 'text-[#F59E0B]'
+            : 'text-[#8A8A96]';
 
   return (
     <>
-      {/* GLASSMORPHISM SINGLE-LINE TOP BAR (52px) */}
-      <header
-        className={`z-30 flex h-[52px] shrink-0 items-center justify-between gap-3 border-b px-4 shadow-lg ${GLASS_SURFACE}`}
-      >
-        {/* Left: Brand | Day/Time (Turn) | Food | LIVE / OFFLINE */}
-        <div className="flex min-w-0 items-center gap-3">
-          <h1
-            className="shrink-0 text-[17px] font-bold tracking-tight text-[#f8f6f0] whitespace-nowrap"
-            style={{ fontFamily: 'var(--font-display)' }}
-          >
+      {/* TOP IN 3 FLOATING STUDIO ISLANDS (top-3 inset-x-3, h-11, rounded-full) */}
+      <header className="pointer-events-none fixed top-3 inset-x-3 z-30 flex items-center justify-between gap-2.5">
+        {/* LEFT ISLAND: Brand | Telemetry | Food | Pulsing LIVE dot */}
+        <div
+          data-testid="hud-island-left"
+          className={`pointer-events-auto flex h-11 min-w-0 items-center gap-2.5 rounded-full px-4 ${STUDIO_ISLAND}`}
+        >
+          <h1 className="shrink-0 text-[15px] font-semibold tracking-tight text-[#FAFAFA] whitespace-nowrap">
             A Casa
           </h1>
 
-          <span className="hidden h-4 w-px bg-white/12 sm:inline-block" aria-hidden="true" />
+          <span className="hidden h-3.5 w-px bg-white/[0.1] sm:inline-block" aria-hidden="true" />
 
-          <div className="flex items-center gap-3 text-xs text-[#c5cee0] tabular-nums whitespace-nowrap">
-            <span className="hidden sm:inline">
-              Dia {house.day} · {getPhaseLabel(house.phase)} {clockLabel}{' '}
-              <span className="font-mono text-[#94a0b8]">(T{house.turn})</span>
+          <div className="flex items-center gap-2.5 text-xs text-[#B4B4BE] whitespace-nowrap">
+            <span className="hidden items-center gap-1.5 font-mono text-xs tabular-nums sm:inline-flex">
+              <span className="text-[#FAFAFA]">
+                Dia {house.day} · {clockLabel}
+              </span>
+              <span className="hidden text-[#8A8A96] 2xl:inline">
+                {getPhaseLabel(house.phase)}
+              </span>
+              <span className="text-[#8A8A96]">T{house.turn}</span>
             </span>
-            <span className="font-mono text-[#f8f6f0] sm:hidden">
+            <span className="font-mono text-xs text-[#FAFAFA] tabular-nums sm:hidden">
               T{house.turn}
             </span>
 
+            <span className="h-3 w-px bg-white/[0.1]" aria-hidden="true" />
+
             <span
               title="Estoque de comida na geladeira"
-              className={`inline-flex items-center gap-1.5 font-mono text-xs font-semibold ${
-                house.foodStock <= 4 ? 'text-rose-400' : 'text-amber-300'
+              className={`inline-flex items-center gap-1 font-mono text-xs font-medium tabular-nums ${
+                house.foodStock <= 4 ? 'text-[#F43F5E]' : 'text-[#B4B4BE]'
               }`}
             >
-              <Apple className="h-4 w-4" />
-              {house.foodStock}
+              <Apple className="h-3.5 w-3.5" />
+              <span className={house.foodStock <= 4 ? 'text-[#F43F5E]' : 'text-[#FAFAFA]'}>
+                {house.foodStock}
+              </span>
             </span>
 
-            {/* LIVE · N vs OFFLINE clear indicator */}
+            <span className="hidden h-3 w-px bg-white/[0.1] md:inline-block" aria-hidden="true" />
+
+            {/* LIVE · N with real pulsing green halo dot */}
             <span
               data-testid="engine-status-badge"
               title={
@@ -609,74 +704,99 @@ export function HUD({
                   ? `Gemini ativo (${house.apiCallCount} chamadas feitas)`
                   : 'Rodando localmente no modo Demo Offline'
               }
-              className={`inline-flex items-center gap-1.5 rounded-lg border px-2 py-0.5 font-mono text-xs font-semibold tracking-wide whitespace-nowrap ${
-                isLiveMode
-                  ? 'border-emerald-400/35 bg-emerald-500/15 text-emerald-300'
-                  : 'border-amber-400/30 bg-amber-500/12 text-amber-200'
-              }`}
+              className="hidden items-center gap-2 font-mono text-[11px] font-medium tracking-wide tabular-nums whitespace-nowrap md:inline-flex"
             >
-              {isLiveMode ? `LIVE · ${house.apiCallCount}` : 'OFFLINE'}
+              <span className="relative flex h-2 w-2">
+                {isLiveMode && (
+                  <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-[#10B981] opacity-75" />
+                )}
+                <span
+                  className={`relative inline-flex h-2 w-2 rounded-full ${
+                    isLiveMode ? 'bg-[#10B981]' : 'bg-[#8A8A96]'
+                  }`}
+                />
+              </span>
+              <span className={isLiveMode ? 'text-[#10B981]' : 'text-[#8A8A96]'}>
+                {isLiveMode ? `LIVE · ${house.apiCallCount}` : 'OFFLINE'}
+              </span>
             </span>
           </div>
         </div>
 
-        {/* Right: Play | Next Turn | Speed | Mode | Model (xl) | Mute | Elenco | Painel */}
-        <div className="flex flex-nowrap items-center gap-2 overflow-x-auto">
-          <button
+        {/* CENTER ISLAND: Compact Transport Dock (Amber Play w/ Glow | Próximo Turno | 1x/2x | Mode) */}
+        <div
+          data-testid="hud-island-center"
+          className={`pointer-events-auto flex h-11 shrink-0 items-center gap-1 rounded-full px-1.5 ${STUDIO_ISLAND}`}
+        >
+          <Button
             type="button"
+            size="xs"
+            variant={isPlaying ? 'destructiveSolid' : 'primary'}
             onClick={onTogglePlay}
-            className={`inline-flex shrink-0 items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+            className={`h-8 rounded-full px-3.5 text-xs font-semibold ${
               isPlaying
-                ? 'bg-rose-500 text-white hover:bg-rose-400'
-                : 'bg-[#f59e0b] text-[#0b101d] hover:bg-[#fbbf24]'
+                ? 'shadow-[0_0_20px_rgba(244,63,94,0.28)]'
+                : 'shadow-[0_0_20px_rgba(245,158,11,0.25)]'
             }`}
           >
             {isPlaying ? (
               <>
-                <Pause className="h-4 w-4" />
+                <Pause className="h-3.5 w-3.5" />
                 Pausar
               </>
             ) : (
               <>
-                <Play className="h-4 w-4" />
+                <Play className="h-3.5 w-3.5 fill-current" />
                 Play
               </>
             )}
-          </button>
+          </Button>
 
           <button
             type="button"
             onClick={onNextTurn}
             disabled={isRunningTurn}
-            className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-white/12 bg-white/[0.06] px-3 py-1.5 text-xs font-semibold text-[#f8f6f0] transition-colors hover:bg-white/[0.12] disabled:opacity-50 whitespace-nowrap"
+            className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full px-3 text-xs font-medium text-[#FAFAFA] transition-colors hover:bg-white/[0.08] disabled:opacity-45 whitespace-nowrap"
           >
             {isRunningTurn ? (
-              <Loader2 className="h-4 w-4 animate-spin" />
+              <Loader2 className="h-3.5 w-3.5 animate-spin text-[#B4B4BE]" />
             ) : (
-              <SkipForward className="h-4 w-4" />
+              <SkipForward className="h-3.5 w-3.5 text-[#B4B4BE]" />
             )}
-            Próximo Turno
+            <span className="hidden sm:inline">Próximo Turno</span>
           </button>
 
-          {/* Compact Speed toggle */}
-          <div className="hidden shrink-0 items-center rounded-xl border border-white/10 bg-[#080d18]/80 p-0.5 md:flex">
-            {([1, 2] as const).map((spd) => (
-              <button
-                key={spd}
-                type="button"
-                onClick={() => onChangeSpeed(spd)}
-                className={`rounded-lg px-2 py-1 font-mono text-xs font-semibold transition-colors whitespace-nowrap ${
-                  speedMultiplier === spd
-                    ? 'bg-white/15 text-[#f8f6f0]'
-                    : 'text-[#94a0b8] hover:text-[#e8edf6]'
-                }`}
-              >
-                {spd}x
-              </button>
-            ))}
+          <span className="hidden h-4 w-px bg-white/[0.1] md:inline-block" aria-hidden="true" />
+
+          {/* Segmented 1x / 2x Speed with smooth layoutId */}
+          <div className="hidden shrink-0 items-center gap-0.5 md:flex">
+            {([1, 2] as const).map((spd) => {
+              const active = speedMultiplier === spd;
+              return (
+                <button
+                  key={spd}
+                  type="button"
+                  onClick={() => onChangeSpeed(spd)}
+                  className={`relative h-8 rounded-full px-2.5 font-mono text-xs font-medium tabular-nums transition-colors whitespace-nowrap ${
+                    active ? 'text-[#FAFAFA]' : 'text-[#8A8A96] hover:text-[#FAFAFA]'
+                  }`}
+                >
+                  {active && (
+                    <motion.span
+                      layoutId="hud-speed-pill"
+                      transition={{ type: 'spring', stiffness: 500, damping: 36 }}
+                      className="absolute inset-0 rounded-full border border-white/[0.1] bg-white/[0.11]"
+                    />
+                  )}
+                  <span className="relative z-10">{spd}x</span>
+                </button>
+              );
+            })}
           </div>
 
-          {/* Mode selector — single custom ChevronDown, zero native arrow */}
+          <span className="h-4 w-px bg-white/[0.1]" aria-hidden="true" />
+
+          {/* Mode selector inside center transport island — single ChevronDown */}
           <label className="sr-only" htmlFor="mode-select">
             Modo de execução
           </label>
@@ -686,16 +806,21 @@ export function HUD({
               aria-label="Modo de execução"
               value={house.mode}
               onChange={(e) => onChangeMode(e.target.value as SimulationMode)}
-              className="h-8 shrink-0 cursor-pointer appearance-none rounded-xl border border-white/12 bg-[#080d18]/85 bg-none pr-8 pl-3 text-xs font-medium text-[#f8f6f0] whitespace-nowrap [-moz-appearance:none] [-webkit-appearance:none] focus:border-[#f59e0b] focus:outline-none"
+              className="h-8 shrink-0 cursor-pointer appearance-none rounded-full bg-transparent bg-none pr-6 pl-2.5 text-xs font-medium text-[#FAFAFA] whitespace-nowrap transition-colors hover:bg-white/[0.08] [-moz-appearance:none] [-webkit-appearance:none] focus:outline-none"
             >
               <option value="batch">Batch</option>
               <option value="hybrid">Híbrido</option>
               <option value="offline">Demo Offline</option>
             </select>
-            <ChevronDown className="pointer-events-none absolute right-2.5 h-4 w-4 text-[#9aa4b8]" />
+            <ChevronDown className="pointer-events-none absolute right-2 h-3.5 w-3.5 text-[#8A8A96]" />
           </div>
+        </div>
 
-          {/* Model selector — guaranteed single line with single ChevronDown */}
+        {/* RIGHT ISLAND: Model Select (full text) | Audio | Elenco | Inspector Toggle */}
+        <div
+          data-testid="hud-island-right"
+          className={`pointer-events-auto flex h-11 shrink-0 items-center gap-1 rounded-full px-2.5 ${STUDIO_ISLAND}`}
+        >
           <label className="sr-only" htmlFor="model-select">
             Modelo Gemini
           </label>
@@ -705,32 +830,31 @@ export function HUD({
               aria-label="Modelo Gemini"
               value={house.model}
               onChange={(e) => onChangeModel(e.target.value as GeminiModelId)}
-              className="h-8 min-w-[178px] shrink-0 cursor-pointer appearance-none rounded-xl border border-white/12 bg-[#080d18]/85 bg-none pr-8 pl-3 text-xs font-medium text-[#d8e0ee] whitespace-nowrap [-moz-appearance:none] [-webkit-appearance:none] focus:border-[#f59e0b] focus:outline-none"
+              className="h-8 shrink-0 cursor-pointer appearance-none rounded-full border border-transparent bg-transparent bg-none pr-6 pl-2.5 font-mono text-[11px] font-medium text-[#B4B4BE] whitespace-nowrap transition-colors hover:border-white/[0.09] hover:bg-white/[0.07] hover:text-[#FAFAFA] [-moz-appearance:none] [-webkit-appearance:none] focus:outline-none"
             >
               <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite</option>
               <option value="gemini-3.8-flash">gemini-3.8-flash</option>
               <option value="gemini-helium">gemini-helium</option>
             </select>
-            <ChevronDown className="pointer-events-none absolute right-2.5 h-4 w-4 text-[#9aa4b8]" />
+            <ChevronDown className="pointer-events-none absolute right-2 h-3.5 w-3.5 text-[#8A8A96]" />
           </div>
 
-          {/* Discrete Web Audio Mute button */}
           <button
             type="button"
             onClick={onToggleMute}
             aria-pressed={isMuted}
             aria-label={isMuted ? 'Ativar áudio da transmissão' : 'Silenciar áudio'}
             title={isMuted ? 'Ativar áudio' : 'Silenciar áudio'}
-            className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border transition-colors ${
+            className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition-colors ${
               isMuted
-                ? 'border-white/10 bg-white/[0.04] text-[#7c879e] hover:text-[#d8e0ee]'
-                : 'border-white/12 bg-white/[0.07] text-[#e8edf6] hover:bg-white/[0.13]'
+                ? 'text-[#8A8A96] hover:bg-white/[0.08] hover:text-[#FAFAFA]'
+                : 'text-[#B4B4BE] hover:bg-white/[0.08] hover:text-[#FAFAFA]'
             }`}
           >
             {isMuted ? (
-              <VolumeX className="h-[18px] w-[18px]" />
+              <VolumeX className="h-4 w-4" />
             ) : (
-              <Volume2 className="h-[18px] w-[18px]" />
+              <Volume2 className="h-4 w-4" />
             )}
           </button>
 
@@ -738,9 +862,9 @@ export function HUD({
             type="button"
             onClick={() => onOpenEditor(selectedResident?.id)}
             title="Editar elenco e instruções customizadas"
-            className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-white/12 bg-white/[0.06] px-2.5 py-1.5 text-xs font-medium text-[#edf1f8] transition-colors hover:bg-white/[0.12] whitespace-nowrap"
+            className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full px-2.5 text-xs font-medium text-[#B4B4BE] transition-colors hover:bg-white/[0.08] hover:text-[#FAFAFA] whitespace-nowrap"
           >
-            <Users className="h-4 w-4" />
+            <Users className="h-3.5 w-3.5" />
             <span className="hidden lg:inline">Elenco</span>
           </button>
 
@@ -749,17 +873,17 @@ export function HUD({
             onClick={onToggleSidebar}
             aria-label={sidebarOpen ? 'Recolher painel lateral' : 'Expandir painel lateral'}
             title={sidebarOpen ? 'Recolher painel' : 'Abrir painel'}
-            className="relative inline-flex h-8 shrink-0 items-center gap-1.5 rounded-xl border border-white/12 bg-white/[0.06] px-2.5 text-xs text-[#e2e7f2] transition-colors hover:bg-white/[0.12]"
+            className="relative inline-flex h-8 shrink-0 items-center gap-1 rounded-full px-2 text-xs text-[#B4B4BE] transition-colors hover:bg-white/[0.08] hover:text-[#FAFAFA]"
           >
             {sidebarOpen ? (
-              <PanelRightClose className="h-[18px] w-[18px]" />
+              <PanelRightClose className="h-4 w-4" />
             ) : (
-              <PanelRightOpen className="h-[18px] w-[18px]" />
+              <PanelRightOpen className="h-4 w-4" />
             )}
             {!sidebarOpen && unreadCount > 0 && (
               <span
                 aria-label={`${unreadCount} novos eventos`}
-                className="flex h-5 min-w-[20px] items-center justify-center rounded-full bg-[#f59e0b] px-1.5 font-mono text-xs font-bold text-[#0b101d] tabular-nums"
+                className="flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[#F59E0B] px-1 font-mono text-[10px] font-semibold text-[#09090B] tabular-nums"
               >
                 {unreadCount > 99 ? '99+' : unreadCount}
               </span>
@@ -768,173 +892,211 @@ export function HUD({
         </div>
       </header>
 
-      {/* FLOATING ERROR / 429 RECOVERY OVERLAY */}
+      {/* FLOATING ERROR / 429 RECOVERY BANNER */}
       {turnError && (
         <div
           role="alert"
-          className="pointer-events-auto fixed top-16 left-4 z-40 flex max-w-xl flex-wrap items-center gap-3 rounded-2xl border border-rose-400/35 bg-[#1c1018]/90 px-4 py-3.5 text-xs text-rose-100 shadow-2xl backdrop-blur-xl"
+          className={`pointer-events-auto fixed top-16 left-3 z-40 flex max-w-lg flex-wrap items-center gap-3 rounded-2xl px-4 py-3 text-xs text-[#FAFAFA] ${STUDIO_ISLAND}`}
         >
-          <AlertTriangle className="h-[18px] w-[18px] shrink-0 text-rose-400" />
-          <p className="min-w-0 flex-1 text-sm leading-relaxed">{turnError}</p>
-          <div className="flex items-center gap-2">
-            <button
+          <AlertTriangle className="h-4 w-4 shrink-0 text-[#F43F5E]" />
+          <p className="min-w-0 flex-1 text-xs leading-relaxed text-[#FAFAFA]/90">
+            {turnError}
+          </p>
+          <div className="flex items-center gap-1.5">
+            <Button
               type="button"
+              size="xs"
+              variant="subtle"
               onClick={onFallbackTurn}
-              className="rounded-xl bg-[#f59e0b] px-3 py-1.5 text-xs font-semibold text-[#0b101d] hover:bg-[#fbbf24] whitespace-nowrap"
             >
               Continuar turno
-            </button>
-            <button
+            </Button>
+            <Button
               type="button"
+              size="xs"
+              variant="ghost"
               onClick={onDismissError}
-              className="rounded-xl border border-white/15 px-3 py-1.5 text-xs text-rose-200 hover:bg-white/10"
             >
               Fechar
-            </button>
+            </Button>
           </div>
         </div>
       )}
 
-      {/* COLLAPSIBLE GLASSMORPHISM RIGHT SIDEBAR (4 Tabs: Feed | Morador | Teia | Diretor) */}
-      {sidebarOpen && (
-        <aside
-          aria-label="Painel do Espectador"
-          className={`fixed top-[52px] right-0 bottom-0 z-30 flex w-full max-w-[392px] flex-col border-l text-[#f8f6f0] shadow-2xl ${GLASS_SURFACE}`}
-        >
-          {/* 4 Tabs */}
-          <div
-            role="tablist"
-            aria-label="Abas do painel lateral"
-            className="grid grid-cols-4 gap-1 border-b border-white/10 bg-[#080d18]/60 p-2"
+      {/* FLOATING RIGHT STUDIO INSPECTOR (top-16 right-3 bottom-3, rounded-2xl, smooth collapse/expand) */}
+      <AnimatePresence>
+        {sidebarOpen && (
+          <motion.aside
+            key="studio-right-inspector"
+            aria-label="Painel do Espectador"
+            data-testid="floating-right-inspector"
+            initial={{ opacity: 0, x: 24 }}
+            animate={{ opacity: 1, x: 0 }}
+            exit={{ opacity: 0, x: 24 }}
+            transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
+            style={{ width: `${sidebarWidth}px` }}
+            className={`pointer-events-auto fixed top-16 right-3 bottom-3 z-30 flex max-w-[calc(100vw-24px)] flex-col overflow-hidden rounded-2xl text-[#FAFAFA] ${STUDIO_ISLAND}`}
           >
-            {(
-              [
-                { id: 'feed', label: 'Feed' },
-                { id: 'morador', label: 'Morador' },
-                { id: 'teia', label: 'Teia' },
-                { id: 'diretor', label: 'Diretor' },
-              ] as const
-            ).map((tab) => {
-              const active = activeTab === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  role="tab"
-                  type="button"
-                  aria-selected={active}
-                  onClick={() => onChangeTab(tab.id)}
-                  className={`rounded-xl py-2 text-[14px] font-semibold transition-colors whitespace-nowrap ${
-                    active
-                      ? 'bg-white/14 text-[#f8f6f0] shadow-[inset_0_1px_0_rgba(255,255,255,0.12)]'
-                      : 'text-[#9aa4b8] hover:bg-white/[0.05] hover:text-[#e8edf6]'
-                  }`}
-                >
-                  {tab.label}
-                </button>
-              );
-            })}
-          </div>
+            {/* Left-edge drag resize handle */}
+            <div
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="Redimensionar painel lateral"
+              onPointerDown={(e) => {
+                e.preventDefault();
+                setIsResizing(true);
+              }}
+              className="absolute top-3 bottom-3 left-0 z-40 hidden w-2 cursor-col-resize rounded-full transition-colors hover:bg-white/10 active:bg-[#F59E0B]/40 lg:block"
+            />
 
-          {/* TAB 1: FEED */}
-          {activeTab === 'feed' && (
-            <div className="flex min-h-0 flex-1 flex-col">
-              {/* 1-Line Turn Summary Highlight */}
-              <div className="border-b border-white/8 px-4 pt-3 pb-2.5">
-                <div
-                  data-testid="turn-summary-banner"
-                  className={`flex items-center gap-2 rounded-xl border px-3 py-2 text-xs ${summaryBadgeClass}`}
-                >
-                  <span
-                    className={`shrink-0 font-mono text-xs font-bold uppercase tracking-wide ${summaryTagClass}`}
+            {/* Thin-Underline 4-Tab Bar with smooth layoutId */}
+            <div
+              role="tablist"
+              aria-label="Abas do painel lateral"
+              className="grid h-11 shrink-0 grid-cols-4 border-b border-white/[0.08] px-2"
+            >
+              {(
+                [
+                  { id: 'feed', label: 'Feed' },
+                  { id: 'morador', label: 'Morador' },
+                  { id: 'teia', label: 'Teia' },
+                  { id: 'diretor', label: 'Diretor' },
+                ] as const
+              ).map((tab) => {
+                const active = activeTab === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    role="tab"
+                    type="button"
+                    aria-selected={active}
+                    onClick={() => onChangeTab(tab.id)}
+                    className={`relative flex items-center justify-center text-[13px] font-medium transition-colors whitespace-nowrap ${
+                      active
+                        ? 'text-[#FAFAFA]'
+                        : 'text-[#8A8A96] hover:text-[#FAFAFA]'
+                    }`}
                   >
-                    {turnSummary.label}:
-                  </span>
-                  <span className="min-w-0 flex-1 truncate font-medium">
-                    {turnSummary.text}
-                  </span>
-                </div>
-              </div>
+                    <span>{tab.label}</span>
+                    {active && (
+                      <motion.span
+                        layoutId="inspector-tab-underline"
+                        transition={{ type: 'spring', stiffness: 520, damping: 38 }}
+                        className="absolute right-2.5 bottom-0 left-2.5 h-[1.5px] rounded-full bg-[#FAFAFA]"
+                      />
+                    )}
+                  </button>
+                );
+              })}
+            </div>
 
-              {/* Filter Bar + Private Thoughts Toggle */}
-              <div className="flex items-center justify-between gap-2 border-b border-white/8 px-3.5 py-2.5">
-                <div
-                  role="group"
-                  aria-label="Filtrar eventos do feed"
-                  className="flex flex-1 items-center justify-between gap-0.5 rounded-xl border border-white/10 bg-[#080d18]/70 p-0.5"
-                >
-                  {FEED_FILTER_BUTTONS.map((btn) => {
-                    const active = feedFilter === btn.id;
-                    return (
-                      <button
-                        key={btn.id}
-                        type="button"
-                        onClick={() => setFeedFilter(btn.id)}
-                        className={`rounded-lg px-2 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
-                          active
-                            ? btn.id === 'marcantes'
-                              ? 'bg-[#f59e0b]/25 text-[#fde68a]'
-                              : 'bg-white/15 text-[#f8f6f0]'
-                            : 'text-[#94a0b8] hover:text-[#e8edf6]'
-                        }`}
-                      >
-                        {btn.label}
-                      </button>
-                    );
-                  })}
+            {/* TAB 1: FEED */}
+            {activeTab === 'feed' && (
+              <div className="flex min-h-0 flex-1 flex-col">
+                {/* 1-Line Turn Summary Highlight */}
+                <div className="border-b border-white/[0.08] px-3.5 py-2.5">
+                  <div
+                    data-testid="turn-summary-banner"
+                    className="flex items-center gap-2 rounded-xl border border-white/[0.08] bg-white/[0.04] px-2.5 py-1.5 text-xs"
+                  >
+                    <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${summaryDotClass}`} />
+                    <span
+                      className={`shrink-0 font-mono text-[11px] font-medium uppercase tracking-wide ${summaryTagClass}`}
+                    >
+                      {turnSummary.label}:
+                    </span>
+                    <span className="min-w-0 flex-1 truncate text-[#FAFAFA]/90">
+                      {turnSummary.text}
+                    </span>
+                  </div>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={() => setShowThoughts((v) => !v)}
-                  aria-pressed={showThoughts}
-                  title={
-                    showThoughts
-                      ? 'Ocultar pensamentos privados'
-                      : 'Mostrar pensamentos privados'
-                  }
-                  aria-label="Mostrar pensamentos privados"
-                  className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border transition-colors ${
-                    showThoughts
-                      ? 'border-amber-400/50 bg-amber-500/18 text-amber-200'
-                      : 'border-white/10 bg-[#080d18]/70 text-[#9aa4b8] hover:text-[#e8edf6]'
-                  }`}
-                >
-                  {showThoughts ? (
-                    <Eye className="h-4 w-4" />
+                {/* Filter Bar + Private Thoughts Toggle */}
+                <div className="flex items-center gap-1.5 border-b border-white/[0.08] px-3 py-2">
+                  <div
+                    role="group"
+                    aria-label="Filtrar eventos do feed"
+                    className="flex min-w-0 flex-1 items-center justify-between rounded-xl border border-white/[0.08] bg-white/[0.04] p-0.5"
+                  >
+                    {FEED_FILTER_BUTTONS.map((btn) => {
+                      const active = feedFilter === btn.id;
+                      return (
+                        <button
+                          key={btn.id}
+                          type="button"
+                          onClick={() => setFeedFilter(btn.id)}
+                          className={`relative rounded-lg px-1.5 py-1 text-[11px] font-medium transition-colors whitespace-nowrap ${
+                            active
+                              ? 'text-[#FAFAFA]'
+                              : 'text-[#8A8A96] hover:text-[#FAFAFA]'
+                          }`}
+                        >
+                          {active && (
+                            <motion.span
+                              layoutId="feed-filter-pill"
+                              transition={{ type: 'spring', stiffness: 520, damping: 38 }}
+                              className="absolute inset-0 rounded-lg bg-white/[0.11]"
+                            />
+                          )}
+                          <span className="relative z-10">{btn.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => setShowThoughts((v) => !v)}
+                    aria-pressed={showThoughts}
+                    title={
+                      showThoughts
+                        ? 'Ocultar pensamentos privados'
+                        : 'Mostrar pensamentos privados'
+                    }
+                    aria-label="Mostrar pensamentos privados"
+                    className={`inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border transition-colors ${
+                      showThoughts
+                        ? 'border-white/15 bg-white/[0.11] text-[#F59E0B]'
+                        : 'border-white/[0.08] bg-white/[0.04] text-[#8A8A96] hover:bg-white/[0.09] hover:text-[#FAFAFA]'
+                    }`}
+                  >
+                    {showThoughts ? (
+                      <Eye className="h-3.5 w-3.5" />
+                    ) : (
+                      <EyeOff className="h-3.5 w-3.5" />
+                    )}
+                  </button>
+                </div>
+
+                {/* Feed Activity Stream */}
+                <div className="flex-1 space-y-2.5 overflow-y-auto p-3.5">
+                  {filteredFeed.length === 0 ? (
+                    <p className="py-10 text-center text-xs text-[#8A8A96]">
+                      Nenhum registro nesta categoria ainda.
+                    </p>
                   ) : (
-                    <EyeOff className="h-4 w-4" />
-                  )}
-                </button>
-              </div>
-
-              {/* Breathable Feed List */}
-              <div className="flex-1 space-y-3 overflow-y-auto p-4">
-                {filteredFeed.length === 0 ? (
-                  <p className="py-10 text-center text-sm text-[#94a0b8]">
-                    Nenhum registro nesta categoria ainda.
-                  </p>
-                ) : (
-                  filteredFeed.map((entry) => {
+                    filteredFeed.map((entry) => {
                     if (entry.kind === 'elimination') {
                       return (
                         <article
                           key={entry.id}
                           data-testid="feed-elimination-card"
-                          className="space-y-2.5 rounded-2xl border border-rose-400/45 bg-gradient-to-b from-rose-500/18 via-[#1e101c]/90 to-[#0e1320]/95 p-4 shadow-[inset_0_1px_0_rgba(255,255,255,0.1)]"
+                          className="space-y-2 rounded-xl border border-white/[0.08] border-l-2 border-l-[#F43F5E] bg-[#18181B] p-3"
                         >
                           <div className="flex items-center justify-between gap-2 text-xs">
-                            <div className="flex min-w-0 items-center gap-2">
-                              <UserX className="h-4 w-4 shrink-0 text-rose-400" />
-                              <span className="font-mono font-bold tracking-wide text-rose-300 uppercase">
+                            <div className="flex min-w-0 items-center gap-1.5">
+                              <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#F43F5E]" />
+                              <UserX className="h-3.5 w-3.5 shrink-0 text-[#F43F5E]" />
+                              <span className="font-mono text-[11px] font-medium tracking-wide text-[#F43F5E] uppercase">
                                 Eliminação
                               </span>
                               {typeof entry.remainingCount === 'number' && (
-                                <span className="rounded-md border border-amber-400/35 bg-amber-500/15 px-1.5 py-0.5 font-mono text-xs font-semibold text-amber-200 tabular-nums">
-                                  {entry.remainingCount} na casa
+                                <span className="font-mono text-[11px] text-[#8A8A96] tabular-nums">
+                                  · {entry.remainingCount} na casa
                                 </span>
                               )}
                             </div>
-                            <span className="shrink-0 font-mono text-xs text-rose-200/80 tabular-nums">
+                            <span className="shrink-0 font-mono text-[11px] text-[#8A8A96] tabular-nums">
                               T{entry.turn}
                             </span>
                           </div>
@@ -942,17 +1104,17 @@ export function HUD({
                           <div className="flex items-center gap-2">
                             {entry.residentColor && (
                               <span
-                                className="h-3 w-3 shrink-0 rounded-full ring-2 ring-rose-400/40"
+                                className="h-2 w-2 shrink-0 rounded-full"
                                 style={{ backgroundColor: entry.residentColor }}
                               />
                             )}
-                            <p className="text-sm font-semibold text-[#f8f6f0]">
+                            <p className="text-[13px] font-medium text-[#FAFAFA]">
                               {entry.eventText}
                             </p>
                           </div>
 
                           {entry.speech && (
-                            <p className="rounded-xl border border-white/10 bg-[#080d18]/65 px-3 py-2 text-sm leading-relaxed italic text-rose-100">
+                            <p className="rounded-lg border border-white/[0.06] bg-[#111113] px-2.5 py-2 text-[13px] leading-relaxed italic text-[#B4B4BE]">
                               “{entry.speech}”
                             </p>
                           )}
@@ -969,31 +1131,31 @@ export function HUD({
                         <article
                           key={entry.id}
                           data-testid="feed-leak-card"
-                          className="space-y-2 rounded-2xl border border-amber-400/45 bg-gradient-to-b from-amber-500/16 via-rose-950/35 to-[#121626]/90 p-3.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.1)]"
+                          className="space-y-2 rounded-xl border border-white/[0.08] border-l-2 border-l-[#F59E0B] bg-[#18181B] p-3"
                         >
                           <div className="flex items-center justify-between gap-2 text-xs">
-                            <div className="flex min-w-0 items-center gap-2">
-                              <Radio className="h-4 w-4 shrink-0 text-[#fbbf24]" />
-                              <span className="font-mono font-bold tracking-wide text-[#fbbf24] uppercase">
+                            <div className="flex min-w-0 items-center gap-1.5">
+                              <Radio className="h-3.5 w-3.5 shrink-0 text-[#F59E0B]" />
+                              <span className="font-mono text-[11px] font-medium tracking-wide text-[#F59E0B] uppercase">
                                 Vazamento
                               </span>
-                              <span className="rounded-md border border-rose-400/35 bg-rose-500/20 px-1.5 py-0.5 font-mono text-xs font-semibold text-rose-200">
-                                {entry.leakAnonymous ? 'Anônimo' : 'Com nome'}
+                              <span className="text-[11px] text-[#8A8A96]">
+                                · {entry.leakAnonymous ? 'Anônimo' : 'Com nome'}
                               </span>
                             </div>
-                            <span className="shrink-0 font-mono text-xs text-amber-200/80 tabular-nums">
+                            <span className="shrink-0 font-mono text-[11px] text-[#8A8A96] tabular-nums">
                               T{entry.turn}
                             </span>
                           </div>
 
-                          <p className="text-sm leading-relaxed text-amber-50">
+                          <p className="text-[13px] leading-relaxed text-[#FAFAFA]">
                             {entry.eventText}
                           </p>
 
                           {hasFallout && (
-                            <div className="flex items-center gap-1.5 text-xs">
-                              <Flame className="h-3.5 w-3.5 text-rose-400" />
-                              <span className="rounded-md bg-rose-500/20 px-2 py-0.5 font-mono text-xs font-semibold text-rose-200 tabular-nums">
+                            <div className="flex items-center gap-1.5 font-mono text-[11px] text-[#F43F5E] tabular-nums">
+                              <Flame className="h-3 w-3" />
+                              <span>
                                 {getShortResidentName(entry.targetName ?? '')}{' '}
                                 {entry.deltaAffinity}
                               </span>
@@ -1009,15 +1171,15 @@ export function HUD({
                         <article
                           key={entry.id}
                           data-testid="feed-confessional-card"
-                          className="space-y-2 rounded-2xl border border-amber-400/35 bg-gradient-to-b from-amber-500/14 to-[#14192a]/85 p-3.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]"
+                          className="space-y-2 rounded-xl border border-white/[0.08] border-l-2 border-l-[#F59E0B]/70 bg-[#18181B] p-3"
                         >
                           <div className="flex items-center justify-between gap-2 text-xs">
-                            <div className="flex min-w-0 items-center gap-2">
-                              <Mic className="h-4 w-4 shrink-0 text-[#fbbf24]" />
-                              <span className="font-mono font-bold tracking-wide text-[#fbbf24] uppercase">
-                                Confessionário
+                            <div className="flex min-w-0 items-center gap-1.5">
+                              <Mic className="h-3.5 w-3.5 shrink-0 text-[#F59E0B]" />
+                              <span className="font-mono text-[11px] font-medium tracking-wide text-[#B4B4BE] uppercase">
+                                Confess.
                               </span>
-                              <span className="text-white/25">·</span>
+                              <span className="text-white/20">·</span>
                               <button
                                 type="button"
                                 onClick={() => {
@@ -1025,12 +1187,12 @@ export function HUD({
                                     onSelectResident(entry.residentId);
                                   }
                                 }}
-                                className="truncate font-semibold text-[#f8f6f0] hover:text-[#fbbf24]"
+                                className="truncate font-medium text-[#FAFAFA] hover:text-[#F59E0B]"
                               >
                                 {getShortResidentName(entry.residentName ?? '')}
                               </button>
                             </div>
-                            <div className="flex shrink-0 items-center gap-2">
+                            <div className="flex shrink-0 items-center gap-1.5">
                               {entry.speech && (
                                 <button
                                   type="button"
@@ -1041,34 +1203,34 @@ export function HUD({
                                     )
                                   }
                                   title="Vazar esta fala no Alto-Falante"
-                                  className={`inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 text-xs font-semibold transition-colors ${
+                                  className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[11px] font-medium transition-colors ${
                                     leakPickerOpen
-                                      ? 'border-amber-400/60 bg-amber-500/25 text-amber-100'
-                                      : 'border-white/15 bg-white/[0.06] text-amber-200 hover:border-amber-400/45 hover:bg-amber-500/18'
+                                      ? 'border-white/20 bg-[#222226] text-[#FAFAFA]'
+                                      : 'border-white/[0.08] bg-white/[0.04] text-[#B4B4BE] hover:bg-[#222226] hover:text-[#FAFAFA]'
                                   }`}
                                 >
-                                  <Radio className="h-3.5 w-3.5" />
+                                  <Radio className="h-3 w-3" />
                                   Vazar
                                 </button>
                               )}
-                              <span className="font-mono text-xs text-amber-200/80 tabular-nums">
+                              <span className="font-mono text-[11px] text-[#8A8A96] tabular-nums">
                                 T{entry.turn}
                               </span>
                             </div>
                           </div>
                           {entry.confessionalQuestion && (
-                            <p className="text-xs font-medium text-amber-200/90">
+                            <p className="text-[11px] text-[#8A8A96]">
                               Pergunta: “{entry.confessionalQuestion}”
                             </p>
                           )}
                           {entry.speech && (
-                            <p className="text-sm leading-relaxed text-[#f8f6f0]">
+                            <p className="text-[13px] leading-relaxed text-[#FAFAFA]">
                               “{entry.speech}”
                             </p>
                           )}
                           {leakPickerOpen && entry.speech && (
-                            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-400/35 bg-[#080d18]/80 px-3 py-2 text-xs">
-                              <span className="font-medium text-amber-200">
+                            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-white/[0.08] bg-[#111113] px-2.5 py-2 text-xs">
+                              <span className="text-[11px] text-[#B4B4BE]">
                                 Tocar no Alto-Falante:
                               </span>
                               <div className="flex items-center gap-1.5">
@@ -1079,7 +1241,7 @@ export function HUD({
                                     onLeakEntry(entry, false);
                                     setOpenLeakEntryId(null);
                                   }}
-                                  className="rounded-lg bg-[#f59e0b] px-2.5 py-1 text-xs font-semibold text-[#0b101d] hover:bg-[#fbbf24]"
+                                  className="rounded-md border border-white/10 bg-white/[0.08] px-2 py-1 text-[11px] font-medium text-[#FAFAFA] hover:bg-white/[0.14]"
                                 >
                                   Com nome
                                 </button>
@@ -1090,7 +1252,7 @@ export function HUD({
                                     onLeakEntry(entry, true);
                                     setOpenLeakEntryId(null);
                                   }}
-                                  className="rounded-lg border border-white/15 bg-white/[0.08] px-2.5 py-1 text-xs font-semibold text-[#f8f6f0] hover:bg-white/[0.15]"
+                                  className="rounded-md border border-white/[0.08] bg-[#18181B] px-2 py-1 text-[11px] font-medium text-[#B4B4BE] hover:bg-[#222226] hover:text-[#FAFAFA]"
                                 >
                                   Anônimo
                                 </button>
@@ -1098,8 +1260,8 @@ export function HUD({
                             </div>
                           )}
                           {showThoughts && entry.thought && (
-                            <p className="flex items-start gap-2 rounded-xl border border-white/8 bg-[#080d18]/65 px-3 py-2 text-xs leading-relaxed text-[#b8c2d6]">
-                              <Eye className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" />
+                            <p className="flex items-start gap-2 rounded-lg border border-white/[0.06] bg-[#111113] px-2.5 py-2 text-xs leading-relaxed text-[#B4B4BE]">
+                              <Eye className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#8A8A96]" />
                               <span>{entry.thought}</span>
                             </p>
                           )}
@@ -1111,18 +1273,18 @@ export function HUD({
                       return (
                         <article
                           key={entry.id}
-                          className="space-y-2 rounded-2xl border border-amber-400/35 bg-amber-950/35 p-3.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]"
+                          className="space-y-1.5 rounded-xl border border-white/[0.08] border-l-2 border-l-[#F59E0B] bg-[#18181B] p-3"
                         >
-                          <div className="flex items-center justify-between text-xs text-amber-300">
-                            <span className="inline-flex items-center gap-2 font-semibold">
-                              <Megaphone className="h-4 w-4" />
+                          <div className="flex items-center justify-between text-xs">
+                            <span className="inline-flex items-center gap-1.5 font-medium text-[#FAFAFA]">
+                              <Megaphone className="h-3.5 w-3.5 text-[#F59E0B]" />
                               Alto-Falante
                             </span>
-                            <span className="font-mono tabular-nums">
+                            <span className="font-mono text-[11px] text-[#8A8A96] tabular-nums">
                               T{entry.turn} · {entry.timestamp}
                             </span>
                           </div>
-                          <p className="text-sm leading-relaxed text-amber-50">
+                          <p className="text-[13px] leading-relaxed text-[#E4E4E7]">
                             {entry.eventText}
                           </p>
                         </article>
@@ -1133,16 +1295,18 @@ export function HUD({
                       return (
                         <article
                           key={entry.id}
-                          className="space-y-1.5 rounded-2xl border border-white/10 bg-white/[0.04] p-3.5"
+                          className="space-y-1.5 rounded-xl border border-white/[0.08] bg-[#18181B] p-3"
                         >
-                          <div className="flex items-center justify-between text-xs text-[#9aa4b8] tabular-nums">
-                            <span className="inline-flex items-center gap-1.5 font-semibold text-[#d8e0ee]">
-                              <AlertTriangle className="h-4 w-4 text-amber-300" />
+                          <div className="flex items-center justify-between text-xs tabular-nums">
+                            <span className="inline-flex items-center gap-1.5 font-medium text-[#E4E4E7]">
+                              <AlertTriangle className="h-3.5 w-3.5 text-[#B4B4BE]" />
                               Casa · {ROOMS[entry.roomId].shortName}
                             </span>
-                            <span className="font-mono">T{entry.turn}</span>
+                            <span className="font-mono text-[11px] text-[#8A8A96]">
+                              T{entry.turn}
+                            </span>
                           </div>
-                          <p className="text-sm leading-relaxed text-[#dde3ef]">
+                          <p className="text-[13px] leading-relaxed text-[#B4B4BE]">
                             {entry.eventText}
                           </p>
                         </article>
@@ -1158,17 +1322,15 @@ export function HUD({
                     return (
                       <article
                         key={entry.id}
-                        className={`space-y-2 rounded-2xl border p-3.5 transition-colors ${
-                          isWhisper
-                            ? 'border-violet-400/35 bg-[#23143d]/80 shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]'
-                            : 'border-white/8 bg-white/[0.035] hover:bg-white/[0.055]'
+                        className={`space-y-1.5 rounded-xl border border-white/[0.08] bg-[#18181B] p-3 transition-colors hover:bg-[#1D1D21] ${
+                          isWhisper ? 'border-l-2 border-l-[#A855F7]/75' : ''
                         }`}
                       >
                         {/* Compact 1-line Header */}
-                        <div className="flex items-center justify-between gap-2 text-xs">
-                          <div className="flex min-w-0 items-center gap-2">
+                        <div className="flex items-center justify-between gap-1.5 text-xs">
+                          <div className="flex min-w-0 items-center gap-1.5">
                             <span
-                              className="h-2.5 w-2.5 shrink-0 rounded-full"
+                              className="h-1.5 w-1.5 shrink-0 rounded-full"
                               style={{ backgroundColor: entry.residentColor }}
                             />
                             <button
@@ -1178,17 +1340,17 @@ export function HUD({
                                   onSelectResident(entry.residentId);
                                 }
                               }}
-                              className="truncate font-semibold text-[#f8f6f0] hover:text-[#fbbf24]"
+                              className="truncate font-medium text-[#FAFAFA] hover:text-[#F59E0B]"
                             >
                               {getShortResidentName(entry.residentName ?? '')}
                             </button>
                             {renderActionIcon(entry.action)}
                             {isWhisper && (
-                              <span className="shrink-0 rounded-md border border-violet-400/35 bg-violet-500/25 px-1.5 py-0.5 font-mono text-xs font-semibold tracking-wide text-violet-200 uppercase">
+                              <span className="shrink-0 font-mono text-[10px] font-medium tracking-wider text-[#A855F7] uppercase">
                                 Segredo
                               </span>
                             )}
-                            <span className="truncate text-[#9aa4b8]">
+                            <span className="truncate font-mono text-[11px] text-[#8A8A96] tabular-nums">
                               {ROOMS[entry.roomId].shortName} · T{entry.turn}
                             </span>
                           </div>
@@ -1204,22 +1366,22 @@ export function HUD({
                                   )
                                 }
                                 title="Vazar este segredo no Alto-Falante"
-                                className={`inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 text-xs font-semibold transition-colors ${
+                                className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[11px] font-medium transition-colors ${
                                   leakPickerOpen
-                                    ? 'border-amber-400/60 bg-amber-500/25 text-amber-100'
-                                    : 'border-violet-300/25 bg-white/[0.07] text-violet-100 hover:border-amber-400/50 hover:text-amber-200'
+                                    ? 'border-white/20 bg-[#222226] text-[#FAFAFA]'
+                                    : 'border-white/[0.08] bg-white/[0.04] text-[#B4B4BE] hover:bg-[#222226] hover:text-[#FAFAFA]'
                                 }`}
                               >
-                                <Radio className="h-3.5 w-3.5" />
+                                <Radio className="h-3 w-3" />
                                 Vazar
                               </button>
                             )}
                             {hasAffinityDelta && entry.targetName && (
                               <span
-                                className={`shrink-0 rounded-md px-1.5 py-0.5 font-mono text-xs font-semibold tabular-nums ${
+                                className={`shrink-0 font-mono text-[11px] font-medium tabular-nums ${
                                   (entry.deltaAffinity ?? 0) > 0
-                                    ? 'bg-emerald-500/18 text-emerald-300'
-                                    : 'bg-rose-500/18 text-rose-300'
+                                    ? 'text-[#10B981]'
+                                    : 'text-[#F43F5E]'
                                 }`}
                               >
                                 {getShortResidentName(entry.targetName)}{' '}
@@ -1230,13 +1392,13 @@ export function HUD({
                           </div>
                         </div>
 
-                        {/* Highlighted 14px Speech */}
+                        {/* Speech Copy */}
                         {entry.speech && (
                           <p
-                            className={`text-sm leading-relaxed ${
+                            className={`text-[13px] leading-relaxed ${
                               isWhisper
-                                ? 'italic text-violet-100'
-                                : 'text-[#f4f2ee]'
+                                ? 'italic text-[#E4E4E7]'
+                                : 'text-[#E4E4E7]'
                             }`}
                           >
                             “{entry.speech}”
@@ -1244,8 +1406,8 @@ export function HUD({
                         )}
 
                         {isWhisper && leakPickerOpen && entry.speech && (
-                          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-400/35 bg-[#080d18]/80 px-3 py-2 text-xs">
-                            <span className="font-medium text-amber-200">
+                          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-white/[0.08] bg-[#111113] px-2.5 py-2 text-xs">
+                            <span className="text-[11px] text-[#B4B4BE]">
                               Tocar no Alto-Falante:
                             </span>
                             <div className="flex items-center gap-1.5">
@@ -1256,7 +1418,7 @@ export function HUD({
                                   onLeakEntry(entry, false);
                                   setOpenLeakEntryId(null);
                                 }}
-                                className="rounded-lg bg-[#f59e0b] px-2.5 py-1 text-xs font-semibold text-[#0b101d] hover:bg-[#fbbf24]"
+                                className="rounded-md border border-white/10 bg-white/[0.08] px-2 py-1 text-[11px] font-medium text-[#FAFAFA] hover:bg-white/[0.14]"
                               >
                                 Com nome
                               </button>
@@ -1267,7 +1429,7 @@ export function HUD({
                                   onLeakEntry(entry, true);
                                   setOpenLeakEntryId(null);
                                 }}
-                                className="rounded-lg border border-white/15 bg-white/[0.08] px-2.5 py-1 text-xs font-semibold text-[#f8f6f0] hover:bg-white/[0.15]"
+                                className="rounded-md border border-white/[0.08] bg-[#18181B] px-2 py-1 text-[11px] font-medium text-[#B4B4BE] hover:bg-[#222226] hover:text-[#FAFAFA]"
                               >
                                 Anônimo
                               </button>
@@ -1276,9 +1438,9 @@ export function HUD({
                         )}
 
                         {showThoughts && entry.thought && (
-                          <p className="flex items-start gap-2 rounded-xl border border-amber-400/18 bg-[#080d18]/70 px-3 py-2 text-xs leading-relaxed text-[#b2bdd1]">
+                          <p className="flex items-start gap-2 rounded-lg border border-white/[0.06] bg-[#111113] px-2.5 py-2 text-xs leading-relaxed text-[#B4B4BE]">
                             <Eye
-                              className="mt-0.5 h-4 w-4 shrink-0 text-[#f59e0b]"
+                              className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#8A8A96]"
                               aria-label="Pensamento privado"
                             />
                             <span>{entry.thought}</span>
@@ -1295,8 +1457,8 @@ export function HUD({
           {/* TAB 2: MORADOR INSPECTOR */}
           {activeTab === 'morador' && selectedResident && (
             <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
-              {/* Compact 10-resident switcher (no name truncation, dims eliminated cast) */}
-              <div className="flex flex-wrap gap-1.5 border-b border-white/10 bg-[#080d18]/55 p-3">
+              {/* Compact 10-resident switcher */}
+              <div className="flex flex-wrap gap-1 border-b border-white/[0.08] p-3">
                 {house.residents.map((r) => {
                   const active = r.id === selectedResident.id;
                   return (
@@ -1304,18 +1466,16 @@ export function HUD({
                       key={r.id}
                       type="button"
                       onClick={() => onSelectResident(r.id)}
-                      className={`flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs whitespace-nowrap transition-colors ${
+                      className={`flex items-center gap-1.5 rounded-md border px-2 py-1 text-[11px] font-medium whitespace-nowrap transition-colors ${
                         active
-                          ? r.eliminated
-                            ? 'bg-rose-500/35 font-semibold text-rose-100 ring-1 ring-rose-400/50'
-                            : 'bg-[#f59e0b] font-semibold text-[#0b101d]'
+                          ? 'border-white/20 bg-[#222226] text-[#FAFAFA]'
                           : r.eliminated
-                            ? 'bg-white/[0.025] text-[#6d778c] line-through hover:bg-white/[0.06]'
-                            : 'bg-white/[0.05] text-[#d6dbe6] hover:bg-white/[0.12]'
+                            ? 'border-transparent bg-transparent text-[#8A8A96]/60 line-through hover:bg-[#18181B]'
+                            : 'border-white/[0.06] bg-[#18181B] text-[#B4B4BE] hover:bg-[#222226] hover:text-[#FAFAFA]'
                       }`}
                     >
                       <span
-                        className={`h-2 w-2 shrink-0 rounded-full ${r.eliminated ? 'opacity-40' : ''}`}
+                        className={`h-1.5 w-1.5 shrink-0 rounded-full ${r.eliminated ? 'opacity-35' : ''}`}
                         style={{ backgroundColor: r.appearance.shirtColor }}
                       />
                       <span>{getShortResidentName(r.nickname)}</span>
@@ -1324,31 +1484,30 @@ export function HUD({
                 })}
               </div>
 
-              <div className="space-y-4 p-4">
-                {/* Header */}
-                <div className="flex items-start justify-between gap-3">
+              <div className="space-y-3.5 p-3.5">
+                {/* Resident Header */}
+                <div className="flex items-start justify-between gap-2.5">
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
                       <span
-                        className={`h-3.5 w-3.5 shrink-0 rounded-full ring-2 ring-white/20 ${
-                          selectedResident.eliminated ? 'opacity-45' : ''
+                        className={`h-2.5 w-2.5 shrink-0 rounded-full ${
+                          selectedResident.eliminated ? 'opacity-40' : ''
                         }`}
                         style={{
                           backgroundColor: selectedResident.appearance.shirtColor,
                         }}
                       />
                       <h2
-                        className={`truncate text-[17px] font-bold ${
+                        className={`truncate text-[15px] font-semibold tracking-tight ${
                           selectedResident.eliminated
-                            ? 'text-[#9aa4b8] line-through'
-                            : 'text-[#f8f6f0]'
+                            ? 'text-[#8A8A96] line-through'
+                            : 'text-[#FAFAFA]'
                         }`}
-                        style={{ fontFamily: 'var(--font-display)' }}
                       >
                         {selectedResident.name}
                       </h2>
                     </div>
-                    <p className="mt-1 text-xs text-[#a5b0c6]">
+                    <p className="mt-0.5 text-xs text-[#8A8A96]">
                       {selectedResident.age} anos · {selectedResident.profession} ·{' '}
                       {selectedResident.eliminated
                         ? `Eliminado no T${selectedResident.eliminatedTurn ?? house.turn}`
@@ -1357,86 +1516,89 @@ export function HUD({
                     {selectedResident.lockedTurnsRemaining > 0 &&
                       selectedResident.lockedRoomId &&
                       !selectedResident.eliminated && (
-                        <span className="mt-2 inline-flex items-center gap-1.5 rounded-lg border border-amber-400/40 bg-amber-500/15 px-2.5 py-1 text-xs font-semibold text-amber-200">
-                          <KeyRound className="h-3.5 w-3.5" />
+                        <span className="mt-2 inline-flex items-center gap-1.5 rounded-md border border-white/[0.08] bg-[#18181B] px-2 py-1 font-mono text-[11px] text-[#E4E4E7] tabular-nums">
+                          <KeyRound className="h-3 w-3 text-[#A855F7]" />
                           Trancado em {ROOMS[selectedResident.lockedRoomId].shortName} (
                           {selectedResident.lockedTurnsRemaining}T)
                         </span>
                       )}
                   </div>
 
-                  <button
+                  <Button
                     type="button"
+                    size="xs"
+                    variant="subtle"
                     onClick={() => onOpenEditor(selectedResident.id)}
-                    className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-white/12 bg-white/[0.06] px-3 py-1.5 text-xs font-semibold text-[#e8edf6] transition-colors hover:bg-white/[0.12] whitespace-nowrap"
                   >
-                    <UserPen className="h-4 w-4" />
+                    <UserPen className="h-3.5 w-3.5 text-[#B4B4BE]" />
                     Editar
-                  </button>
+                  </Button>
                 </div>
 
-                {/* Prominent Confessional CTA (disabled/replaced when eliminated) */}
+                {/* Confessional CTA — Subtle secondary style (no yellow!) */}
                 {selectedResident.eliminated ? (
-                  <div className="flex items-center justify-center gap-2 rounded-xl border border-rose-400/30 bg-rose-950/35 px-4 py-2.5 text-xs font-semibold text-rose-200">
-                    <UserX className="h-4 w-4 text-rose-400" />
+                  <div className="flex items-center justify-center gap-2 rounded-lg border border-white/[0.08] bg-[#18181B] px-3 py-2 text-xs font-medium text-[#F43F5E]">
+                    <UserX className="h-3.5 w-3.5" />
                     Eliminado da casa no Turno{' '}
                     {selectedResident.eliminatedTurn ?? house.turn}
                   </div>
                 ) : (
-                  <button
+                  <Button
                     type="button"
+                    size="md"
+                    variant="subtle"
                     onClick={() => onOpenConfessional(selectedResident.id)}
-                    className="flex w-full items-center justify-center gap-2 rounded-xl border border-amber-400/45 bg-[#f59e0b]/18 px-4 py-2.5 text-sm font-semibold text-[#fde68a] shadow-[inset_0_1px_0_rgba(255,255,255,0.12)] transition-colors hover:bg-[#f59e0b]/28"
+                    className="w-full"
                   >
-                    <Mic className="h-[18px] w-[18px] text-[#f59e0b]" />
+                    <Mic className="h-4 w-4 text-[#B4B4BE]" />
                     Chamar ao Confessionário
-                  </button>
+                  </Button>
                 )}
 
-                {/* Taller Scannable Needs Bars with Lucide Icons */}
-                <section className="space-y-3 rounded-2xl border border-white/10 bg-[#080d18]/65 p-4">
+                {/* Needs Bars */}
+                <section className="space-y-2.5 rounded-xl border border-white/[0.08] bg-[#18181B] p-3.5">
                   {(
                     [
                       {
                         label: 'Energia',
                         value: selectedResident.energy,
-                        icon: <Zap className="h-4 w-4 text-sky-400" />,
+                        icon: <Zap className="h-3.5 w-3.5 text-[#8A8A96]" />,
                         barClass:
                           selectedResident.energy <= 30
-                            ? 'bg-rose-400'
-                            : 'bg-sky-400',
+                            ? 'bg-[#F43F5E]'
+                            : 'bg-[#E4E4E7]',
                       },
                       {
                         label: 'Fome',
                         value: selectedResident.hunger,
-                        icon: <Utensils className="h-4 w-4 text-amber-400" />,
+                        icon: <Utensils className="h-3.5 w-3.5 text-[#8A8A96]" />,
                         barClass:
                           selectedResident.hunger >= 65
-                            ? 'bg-amber-400'
-                            : 'bg-emerald-400',
+                            ? 'bg-[#F43F5E]'
+                            : 'bg-[#10B981]',
                       },
                       {
                         label: 'Humor',
                         value: selectedResident.mood,
-                        icon: <Smile className="h-4 w-4 text-emerald-400" />,
+                        icon: <Smile className="h-3.5 w-3.5 text-[#8A8A96]" />,
                         barClass:
                           selectedResident.mood <= 35
-                            ? 'bg-rose-400'
-                            : 'bg-emerald-400',
+                            ? 'bg-[#F43F5E]'
+                            : 'bg-[#10B981]',
                       },
                     ] as const
                   ).map((m) => (
-                    <div key={m.label} className="space-y-1.5">
+                    <div key={m.label} className="space-y-1">
                       <div className="flex items-center justify-between text-xs">
-                        <span className="inline-flex items-center gap-1.5 font-medium text-[#d8e0ee]">
+                        <span className="inline-flex items-center gap-1.5 text-[#B4B4BE]">
                           {m.icon}
                           {m.label}
                         </span>
-                        <span className="font-mono font-semibold tabular-nums text-[#f8f6f0]">
+                        <span className="font-mono text-[11px] font-medium tabular-nums text-[#FAFAFA]">
                           {m.value}/100
                         </span>
                       </div>
-                      <div className="h-2.5 w-full overflow-hidden rounded-full bg-white/10">
+                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/[0.08]">
                         <div
                           className={`h-full rounded-full transition-all ${m.barClass}`}
                           style={{ width: `${m.value}%` }}
@@ -1448,37 +1610,37 @@ export function HUD({
 
                 {/* Current Private Thought */}
                 {selectedResident.currentThought && (
-                  <section className="space-y-2 rounded-2xl border border-white/10 bg-white/[0.04] p-3.5">
-                    <h3 className="flex items-center gap-2 text-xs font-semibold text-amber-300">
-                      <Eye className="h-4 w-4" />
+                  <section className="space-y-1.5 rounded-xl border border-white/[0.08] bg-[#18181B] p-3">
+                    <h3 className="flex items-center gap-1.5 text-[11px] font-medium text-[#8A8A96]">
+                      <Eye className="h-3.5 w-3.5" />
                       Pensamento atual
                     </h3>
-                    <p className="text-sm leading-relaxed text-[#e6ebf4]">
+                    <p className="text-[13px] leading-relaxed text-[#E4E4E7]">
                       {selectedResident.currentThought}
                     </p>
                   </section>
                 )}
 
-                {/* Collapsible Profile Secrets & Instructions (prevents wall of text) */}
+                {/* Collapsible Profile Secrets & Memories */}
                 <section className="space-y-2">
-                  <details className="group rounded-2xl border border-white/10 bg-white/[0.03] px-3.5 py-2.5">
-                    <summary className="flex cursor-pointer list-none items-center justify-between text-xs font-semibold text-[#e6ebf4]">
+                  <details className="group rounded-xl border border-white/[0.08] bg-[#18181B] px-3 py-2.5">
+                    <summary className="flex cursor-pointer list-none items-center justify-between text-xs font-medium text-[#E4E4E7]">
                       <span>Objetivo, Gatilho e Instrução</span>
-                      <ChevronDown className="h-4 w-4 text-[#9aa4b8] transition-transform group-open:rotate-180" />
+                      <ChevronDown className="h-3.5 w-3.5 text-[#8A8A96] transition-transform group-open:rotate-180" />
                     </summary>
-                    <div className="mt-3 space-y-2.5 border-t border-white/8 pt-3 text-xs leading-relaxed">
+                    <div className="mt-2.5 space-y-2 border-t border-white/[0.08] pt-2.5 text-xs leading-relaxed">
                       <div>
-                        <span className="font-semibold text-[#f8f6f0]">Objetivo: </span>
-                        <span className="text-[#b8c2d6]">{selectedResident.secretGoal}</span>
+                        <span className="font-medium text-[#FAFAFA]">Objetivo: </span>
+                        <span className="text-[#B4B4BE]">{selectedResident.secretGoal}</span>
                       </div>
                       <div>
-                        <span className="font-semibold text-[#f8f6f0]">Gatilho: </span>
-                        <span className="text-[#b8c2d6]">{selectedResident.secretFear}</span>
+                        <span className="font-medium text-[#FAFAFA]">Gatilho: </span>
+                        <span className="text-[#B4B4BE]">{selectedResident.secretFear}</span>
                       </div>
                       {selectedResident.customInstructions && (
                         <div>
-                          <span className="font-semibold text-[#f8f6f0]">Instrução: </span>
-                          <span className="text-amber-200/90">
+                          <span className="font-medium text-[#FAFAFA]">Instrução: </span>
+                          <span className="text-[#E4E4E7]">
                             {selectedResident.customInstructions}
                           </span>
                         </div>
@@ -1486,21 +1648,21 @@ export function HUD({
                     </div>
                   </details>
 
-                  <details className="group rounded-2xl border border-white/10 bg-white/[0.03] px-3.5 py-2.5">
-                    <summary className="flex cursor-pointer list-none items-center justify-between text-xs font-semibold text-[#e6ebf4]">
+                  <details className="group rounded-xl border border-white/[0.08] bg-[#18181B] px-3 py-2.5">
+                    <summary className="flex cursor-pointer list-none items-center justify-between text-xs font-medium text-[#E4E4E7]">
                       <span>Memórias recentes ({selectedResident.shortMemory.length})</span>
-                      <ChevronDown className="h-4 w-4 text-[#9aa4b8] transition-transform group-open:rotate-180" />
+                      <ChevronDown className="h-3.5 w-3.5 text-[#8A8A96] transition-transform group-open:rotate-180" />
                     </summary>
-                    <div className="mt-3 space-y-2.5 border-t border-white/8 pt-3 text-xs leading-relaxed">
-                      <p className="text-[#c5cee0]">{selectedResident.longMemory}</p>
-                      <ul className="space-y-1.5 text-[#a5b0c6]">
+                    <div className="mt-2.5 space-y-2 border-t border-white/[0.08] pt-2.5 text-xs leading-relaxed">
+                      <p className="text-[#B4B4BE]">{selectedResident.longMemory}</p>
+                      <ul className="space-y-1.5 text-[#B4B4BE]">
                         {[...selectedResident.shortMemory]
                           .reverse()
                           .slice(0, 6)
                           .map((mem, idx) => (
                             <li
                               key={idx}
-                              className="rounded-xl border border-white/6 bg-[#080d18]/65 px-3 py-2"
+                              className="rounded-lg border border-white/[0.06] bg-[#111113] px-2.5 py-1.5"
                             >
                               {mem}
                             </li>
@@ -1511,11 +1673,11 @@ export function HUD({
                 </section>
 
                 {/* Affinity Map */}
-                <section className="space-y-2.5 border-t border-white/10 pt-3">
-                  <h3 className="text-[15px] font-semibold text-[#f8f6f0]">
+                <section className="space-y-2 border-t border-white/[0.08] pt-3">
+                  <h3 className="text-xs font-semibold text-[#FAFAFA]">
                     Afinidades
                   </h3>
-                  <div className="space-y-1.5">
+                  <div className="space-y-1">
                     {house.residents
                       .filter((other) => other.id !== selectedResident.id)
                       .sort(
@@ -1531,40 +1693,40 @@ export function HUD({
                             key={other.id}
                             type="button"
                             onClick={() => onSelectResident(other.id)}
-                            className={`flex w-full items-center gap-2.5 rounded-xl px-2 py-1.5 text-left text-xs transition-colors hover:bg-white/[0.06] ${
-                              other.eliminated ? 'opacity-50' : ''
+                            className={`flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs transition-colors hover:bg-[#18181B] ${
+                              other.eliminated ? 'opacity-45' : ''
                             }`}
                           >
                             <span
-                              className="h-2.5 w-2.5 shrink-0 rounded-full"
+                              className="h-1.5 w-1.5 shrink-0 rounded-full"
                               style={{ backgroundColor: other.appearance.shirtColor }}
                             />
                             <span
-                              className={`w-24 truncate font-medium ${
+                              className={`w-20 truncate font-medium ${
                                 other.eliminated
-                                  ? 'text-[#8e99b0] line-through'
-                                  : 'text-[#e8edf6]'
+                                  ? 'text-[#8A8A96] line-through'
+                                  : 'text-[#E4E4E7]'
                               }`}
                             >
-                              {other.nickname}
+                              {getShortResidentName(other.nickname)}
                             </span>
                             <div className="flex flex-1 items-center">
-                              <div className="h-2 w-full overflow-hidden rounded-full bg-white/10">
+                              <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/[0.08]">
                                 <div
                                   className={`h-full rounded-full ${
-                                    score >= 0 ? 'bg-emerald-400' : 'bg-rose-400'
+                                    score >= 0 ? 'bg-[#10B981]' : 'bg-[#F43F5E]'
                                   }`}
                                   style={{ width: `${pct}%` }}
                                 />
                               </div>
                             </div>
                             <span
-                              className={`w-10 text-right font-mono text-xs font-semibold tabular-nums ${
+                              className={`w-9 text-right font-mono text-[11px] font-medium tabular-nums ${
                                 score > 0
-                                  ? 'text-emerald-400'
+                                  ? 'text-[#10B981]'
                                   : score < 0
-                                    ? 'text-rose-400'
-                                    : 'text-[#8e99b0]'
+                                    ? 'text-[#F43F5E]'
+                                    : 'text-[#8A8A96]'
                               }`}
                             >
                               {score > 0 ? `+${score}` : score}
@@ -1588,17 +1750,14 @@ export function HUD({
             />
           )}
 
-          {/* TAB 4: DIRETOR (CLEAN 2x2 GRID) */}
+          {/* TAB 4: DIRETOR */}
           {activeTab === 'diretor' && (
-            <div className="flex-1 space-y-5 overflow-y-auto p-4">
-              <section className="space-y-3">
-                <h2
-                  className="text-[15px] font-semibold text-[#f8f6f0]"
-                  style={{ fontFamily: 'var(--font-display)' }}
-                >
+            <div className="flex-1 space-y-4 overflow-y-auto p-3.5">
+              <section className="space-y-2.5">
+                <h2 className="text-[13px] font-semibold tracking-tight text-[#FAFAFA]">
                   Eventos da Casa
                 </h2>
-                <div className="grid grid-cols-2 gap-2.5">
+                <div className="grid grid-cols-2 gap-2">
                   <button
                     type="button"
                     onClick={() =>
@@ -1608,9 +1767,9 @@ export function HUD({
                         'Atenção moradores: alguém deixou comida fora da geladeira hoje cedo. Resolvam entre vocês antes do anoitecer.',
                       )
                     }
-                    className="flex flex-col items-start gap-2.5 rounded-2xl border border-white/10 bg-white/[0.045] p-3.5 text-left text-xs font-semibold text-[#f8f6f0] transition-colors hover:border-amber-400/45 hover:bg-amber-500/10"
+                    className="flex flex-col items-start gap-2 rounded-xl border border-white/[0.08] bg-[#18181B] p-3 text-left text-xs font-medium text-[#FAFAFA] transition-colors hover:bg-[#222226]"
                   >
-                    <Megaphone className="h-[18px] w-[18px] text-[#f59e0b]" />
+                    <Megaphone className="h-4 w-4 text-[#B4B4BE]" />
                     <span>Aviso Sonoro</span>
                   </button>
 
@@ -1623,9 +1782,9 @@ export function HUD({
                         'As luzes da casa caíram para meia-luz de emergência! A energia só retorna em dois momentos.',
                       )
                     }
-                    className="flex flex-col items-start gap-2.5 rounded-2xl border border-white/10 bg-white/[0.045] p-3.5 text-left text-xs font-semibold text-[#f8f6f0] transition-colors hover:border-amber-400/45 hover:bg-amber-500/10"
+                    className="flex flex-col items-start gap-2 rounded-xl border border-white/[0.08] bg-[#18181B] p-3 text-left text-xs font-medium text-[#FAFAFA] transition-colors hover:bg-[#222226]"
                   >
-                    <Zap className="h-[18px] w-[18px] text-amber-300" />
+                    <Zap className="h-4 w-4 text-[#B4B4BE]" />
                     <span>Falta de Energia</span>
                   </button>
 
@@ -1638,9 +1797,9 @@ export function HUD({
                         'Uma caixa lacrada com +10 porções de comida foi entregue na cozinha.',
                       )
                     }
-                    className="flex flex-col items-start gap-2.5 rounded-2xl border border-white/10 bg-white/[0.045] p-3.5 text-left text-xs font-semibold text-[#f8f6f0] transition-colors hover:border-emerald-400/45 hover:bg-emerald-500/10"
+                    className="flex flex-col items-start gap-2 rounded-xl border border-white/[0.08] bg-[#18181B] p-3 text-left text-xs font-medium text-[#FAFAFA] transition-colors hover:bg-[#222226]"
                   >
-                    <PackagePlus className="h-[18px] w-[18px] text-emerald-400" />
+                    <PackagePlus className="h-4 w-4 text-[#10B981]" />
                     <span>Suprimentos +10</span>
                   </button>
 
@@ -1649,11 +1808,11 @@ export function HUD({
                     data-testid="director-vote-btn"
                     disabled={activeResidents.length < 2}
                     onClick={onStartVote}
-                    className="flex flex-col items-start gap-2 rounded-2xl border border-rose-400/35 bg-rose-500/12 p-3.5 text-left text-xs font-semibold text-[#f8f6f0] transition-colors hover:border-rose-400/65 hover:bg-rose-500/20 disabled:cursor-not-allowed disabled:opacity-45"
+                    className="flex flex-col items-start gap-2 rounded-xl border border-white/[0.08] bg-[#18181B] p-3 text-left text-xs font-medium text-[#FAFAFA] transition-colors hover:bg-[#222226] disabled:cursor-not-allowed disabled:opacity-45"
                   >
                     <div className="flex w-full items-center justify-between">
-                      <Vote className="h-[18px] w-[18px] text-rose-400" />
-                      <span className="font-mono text-[11px] font-semibold text-rose-300 tabular-nums">
+                      <Vote className="h-4 w-4 text-[#F43F5E]" />
+                      <span className="font-mono text-[11px] text-[#8A8A96] tabular-nums">
                         {activeResidents.length} ativos
                       </span>
                     </div>
@@ -1663,36 +1822,33 @@ export function HUD({
               </section>
 
               {/* Fogo no Parquinho — 3 Provocações 1-Clique */}
-              <section className="space-y-3 border-t border-white/10 pt-4">
+              <section className="space-y-2.5 border-t border-white/[0.08] pt-3.5">
                 <div className="flex items-center justify-between">
-                  <h2
-                    className="inline-flex items-center gap-2 text-[15px] font-semibold text-[#f8f6f0]"
-                    style={{ fontFamily: 'var(--font-display)' }}
-                  >
-                    <Flame className="h-4 w-4 text-[#f59e0b]" />
+                  <h2 className="inline-flex items-center gap-1.5 text-[13px] font-semibold tracking-tight text-[#FAFAFA]">
+                    <Flame className="h-3.5 w-3.5 text-[#F43F5E]" />
                     Fogo no Parquinho
                   </h2>
-                  <span className="font-mono text-xs text-[#9aa4b8]">
+                  <span className="font-mono text-[11px] text-[#8A8A96]">
                     Provocações
                   </span>
                 </div>
 
                 {/* 1. Banquete para 1 */}
-                <div className="space-y-2 rounded-2xl border border-white/10 bg-white/[0.035] p-3">
+                <div className="space-y-2 rounded-xl border border-white/[0.08] bg-[#18181B] p-3">
                   <div className="flex items-center justify-between gap-2 text-xs">
-                    <span className="inline-flex items-center gap-1.5 font-semibold text-[#f8f6f0]">
-                      <UtensilsCrossed className="h-4 w-4 text-amber-400" />
+                    <span className="inline-flex items-center gap-1.5 font-medium text-[#FAFAFA]">
+                      <UtensilsCrossed className="h-3.5 w-3.5 text-[#B4B4BE]" />
                       Banquete para 1
                     </span>
-                    <span className="text-[#9aa4b8]">+Inveja na casa</span>
+                    <span className="text-[11px] text-[#8A8A96]">+Inveja</span>
                   </div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-1.5">
                     <div className="relative flex min-w-0 flex-1 items-center">
                       <select
                         aria-label="Escolher morador para o banquete"
                         value={resolvedBanquetId}
                         onChange={(e) => setBanquetTargetId(e.target.value)}
-                        className="h-8 w-full cursor-pointer appearance-none rounded-xl border border-white/12 bg-[#080d18]/85 bg-none pr-8 pl-3 text-xs text-[#f8f6f0] [-moz-appearance:none] [-webkit-appearance:none] focus:border-[#f59e0b] focus:outline-none"
+                        className="h-8 w-full cursor-pointer appearance-none rounded-lg border border-white/[0.08] bg-[#111113] bg-none pr-7 pl-2.5 text-xs text-[#FAFAFA] [-moz-appearance:none] [-webkit-appearance:none] focus:border-white/25 focus:outline-none"
                       >
                         {activeResidents.map((r) => (
                           <option key={r.id} value={r.id}>
@@ -1700,36 +1856,37 @@ export function HUD({
                           </option>
                         ))}
                       </select>
-                      <ChevronDown className="pointer-events-none absolute right-2.5 h-4 w-4 text-[#9aa4b8]" />
+                      <ChevronDown className="pointer-events-none absolute right-2 h-3.5 w-3.5 text-[#8A8A96]" />
                     </div>
-                    <button
+                    <Button
                       type="button"
+                      size="sm"
+                      variant="subtle"
                       data-testid="director-banquet-btn"
                       disabled={!resolvedBanquetId}
                       onClick={() => onBanquetForOne(resolvedBanquetId)}
-                      className="shrink-0 rounded-xl bg-[#f59e0b] px-3 py-1.5 text-xs font-semibold text-[#0b101d] transition-colors hover:bg-[#fbbf24] disabled:opacity-45"
                     >
                       Servir
-                    </button>
+                    </Button>
                   </div>
                 </div>
 
                 {/* 2. Trancar Dupla */}
-                <div className="space-y-2 rounded-2xl border border-white/10 bg-white/[0.035] p-3">
+                <div className="space-y-2 rounded-xl border border-white/[0.08] bg-[#18181B] p-3">
                   <div className="flex items-center justify-between gap-2 text-xs">
-                    <span className="inline-flex items-center gap-1.5 font-semibold text-[#f8f6f0]">
-                      <KeyRound className="h-4 w-4 text-violet-300" />
+                    <span className="inline-flex items-center gap-1.5 font-medium text-[#FAFAFA]">
+                      <KeyRound className="h-3.5 w-3.5 text-[#A855F7]" />
                       Trancar Dupla
                     </span>
-                    <span className="text-[#9aa4b8]">2 momentos</span>
+                    <span className="text-[11px] text-[#8A8A96]">2 turnos</span>
                   </div>
-                  <div className="grid grid-cols-2 gap-2">
+                  <div className="grid grid-cols-2 gap-1.5">
                     <div className="relative flex items-center">
                       <select
                         aria-label="Primeiro morador para trancar"
                         value={resolvedLockAId}
                         onChange={(e) => setLockResidentAId(e.target.value)}
-                        className="h-8 w-full cursor-pointer appearance-none rounded-xl border border-white/12 bg-[#080d18]/85 bg-none pr-7 pl-2.5 text-xs text-[#f8f6f0] [-moz-appearance:none] [-webkit-appearance:none] focus:border-[#f59e0b] focus:outline-none"
+                        className="h-8 w-full cursor-pointer appearance-none rounded-lg border border-white/[0.08] bg-[#111113] bg-none pr-6 pl-2.5 text-xs text-[#FAFAFA] [-moz-appearance:none] [-webkit-appearance:none] focus:border-white/25 focus:outline-none"
                       >
                         {activeResidents.map((r) => (
                           <option key={r.id} value={r.id}>
@@ -1737,14 +1894,14 @@ export function HUD({
                           </option>
                         ))}
                       </select>
-                      <ChevronDown className="pointer-events-none absolute right-2 h-4 w-4 text-[#9aa4b8]" />
+                      <ChevronDown className="pointer-events-none absolute right-2 h-3.5 w-3.5 text-[#8A8A96]" />
                     </div>
                     <div className="relative flex items-center">
                       <select
                         aria-label="Segundo morador para trancar"
                         value={resolvedLockBId}
                         onChange={(e) => setLockResidentBId(e.target.value)}
-                        className="h-8 w-full cursor-pointer appearance-none rounded-xl border border-white/12 bg-[#080d18]/85 bg-none pr-7 pl-2.5 text-xs text-[#f8f6f0] [-moz-appearance:none] [-webkit-appearance:none] focus:border-[#f59e0b] focus:outline-none"
+                        className="h-8 w-full cursor-pointer appearance-none rounded-lg border border-white/[0.08] bg-[#111113] bg-none pr-6 pl-2.5 text-xs text-[#FAFAFA] [-moz-appearance:none] [-webkit-appearance:none] focus:border-white/25 focus:outline-none"
                       >
                         {activeResidents
                           .filter((r) => r.id !== resolvedLockAId)
@@ -1754,11 +1911,11 @@ export function HUD({
                             </option>
                           ))}
                       </select>
-                      <ChevronDown className="pointer-events-none absolute right-2 h-4 w-4 text-[#9aa4b8]" />
+                      <ChevronDown className="pointer-events-none absolute right-2 h-3.5 w-3.5 text-[#8A8A96]" />
                     </div>
                   </div>
                   <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-1 rounded-xl border border-white/10 bg-[#080d18]/80 p-0.5 text-xs">
+                    <div className="flex items-center gap-0.5 rounded-lg border border-white/[0.08] bg-[#111113] p-0.5 text-xs">
                       {(
                         [
                           { id: 'quarto_a', label: 'Quarto A' },
@@ -1769,18 +1926,20 @@ export function HUD({
                           key={rm.id}
                           type="button"
                           onClick={() => setLockRoomId(rm.id)}
-                          className={`rounded-lg px-2.5 py-1 text-xs font-medium transition-colors ${
+                          className={`rounded-md px-2 py-1 text-[11px] font-medium transition-colors ${
                             lockRoomId === rm.id
-                              ? 'bg-white/15 text-[#f8f6f0]'
-                              : 'text-[#9aa4b8] hover:text-white'
+                              ? 'bg-[#222226] text-[#FAFAFA]'
+                              : 'text-[#8A8A96] hover:text-[#B4B4BE]'
                           }`}
                         >
                           {rm.label}
                         </button>
                       ))}
                     </div>
-                    <button
+                    <Button
                       type="button"
+                      size="xs"
+                      variant="subtle"
                       data-testid="director-lock-btn"
                       disabled={
                         !resolvedLockAId ||
@@ -1790,10 +1949,9 @@ export function HUD({
                       onClick={() =>
                         onLockDuo(resolvedLockAId, resolvedLockBId, lockRoomId)
                       }
-                      className="shrink-0 rounded-xl border border-violet-400/45 bg-violet-500/20 px-3 py-1.5 text-xs font-semibold text-violet-100 transition-colors hover:bg-violet-500/30 disabled:opacity-45"
                     >
                       Trancar
-                    </button>
+                    </Button>
                   </div>
                 </div>
 
@@ -1802,13 +1960,13 @@ export function HUD({
                   type="button"
                   data-testid="director-clue-btn"
                   onClick={onDropSecretClue}
-                  className="flex w-full items-center justify-between gap-2 rounded-2xl border border-amber-400/30 bg-amber-500/10 px-3.5 py-3 text-left text-xs font-semibold text-amber-100 transition-colors hover:border-amber-400/55 hover:bg-amber-500/18"
+                  className="flex w-full items-center justify-between gap-2 rounded-xl border border-white/[0.08] bg-[#18181B] px-3 py-2.5 text-left text-xs font-medium text-[#FAFAFA] transition-colors hover:bg-[#222226]"
                 >
                   <span className="inline-flex items-center gap-2">
-                    <Search className="h-4 w-4 text-[#fbbf24]" />
+                    <Search className="h-3.5 w-3.5 text-[#B4B4BE]" />
                     Soltar Pista de Segredo
                   </span>
-                  <span className="font-mono text-xs text-amber-300 tabular-nums">
+                  <span className="font-mono text-[11px] text-[#8A8A96] tabular-nums">
                     {remainingCluesCount}/{HOUSE_SECRET_CLUES.length}
                   </span>
                 </button>
@@ -1817,9 +1975,9 @@ export function HUD({
               {/* Custom Free-text Announcement */}
               <form
                 onSubmit={handleCustomEventSubmit}
-                className="space-y-3 border-t border-white/10 pt-4"
+                className="space-y-2.5 border-t border-white/[0.08] pt-3.5"
               >
-                <h2 className="text-[15px] font-semibold text-[#f8f6f0]">
+                <h2 className="text-[13px] font-semibold tracking-tight text-[#FAFAFA]">
                   Aviso Livre no Alto-Falante
                 </h2>
                 <input
@@ -1827,33 +1985,30 @@ export function HUD({
                   value={customTitle}
                   onChange={(e) => setCustomTitle(e.target.value)}
                   placeholder="Título curto (opcional)"
-                  className="w-full rounded-xl border border-white/12 bg-[#080d18]/80 px-3.5 py-2.5 text-xs text-[#f8f6f0] placeholder:text-[#78849e] focus:border-[#f59e0b] focus:outline-none"
+                  className="w-full rounded-lg border border-white/[0.08] bg-[#18181B] px-3 py-2 text-xs text-[#FAFAFA] placeholder:text-[#8A8A96] focus:border-white/25 focus:outline-none"
                 />
                 <textarea
                   rows={3}
                   value={customMessage}
                   onChange={(e) => setCustomMessage(e.target.value)}
                   placeholder="Escreva a mensagem que ecoará na casa..."
-                  className="w-full rounded-xl border border-white/12 bg-[#080d18]/80 px-3.5 py-2.5 text-sm leading-relaxed text-[#f8f6f0] placeholder:text-[#78849e] focus:border-[#f59e0b] focus:outline-none"
+                  className="w-full rounded-lg border border-white/[0.08] bg-[#18181B] px-3 py-2 text-[13px] leading-relaxed text-[#FAFAFA] placeholder:text-[#8A8A96] focus:border-white/25 focus:outline-none"
                 />
                 {customFormError && (
-                  <p className="text-xs text-rose-400">{customFormError}</p>
+                  <p className="text-xs text-[#F43F5E]">{customFormError}</p>
                 )}
-                <button
-                  type="submit"
-                  className="w-full rounded-xl bg-[#f59e0b] px-4 py-2.5 text-xs font-semibold text-[#0b101d] transition-colors hover:bg-[#fbbf24]"
-                >
+                <Button type="submit" size="md" variant="subtle" className="w-full">
                   Transmitir na Casa
-                </button>
+                </Button>
               </form>
 
               {/* API Model & Hybrid Delay Configuration */}
-              <section className="space-y-3 border-t border-white/10 pt-4">
+              <section className="space-y-2.5 border-t border-white/[0.08] pt-3.5">
                 <div className="flex items-center justify-between text-xs">
-                  <span className="font-semibold text-[#e6ebf4]">
+                  <span className="font-medium text-[#FAFAFA]">
                     Modelo Gemini
                   </span>
-                  <span className="font-mono text-[#9aa4b8] tabular-nums">
+                  <span className="font-mono text-[11px] text-[#8A8A96] tabular-nums">
                     Chamadas: {house.apiCallCount}
                   </span>
                 </div>
@@ -1862,7 +2017,7 @@ export function HUD({
                     aria-label="Selecionar modelo Gemini"
                     value={house.model}
                     onChange={(e) => onChangeModel(e.target.value as GeminiModelId)}
-                    className="w-full cursor-pointer appearance-none rounded-xl border border-white/12 bg-[#080d18]/80 bg-none py-2.5 pr-9 pl-3.5 text-xs text-[#f8f6f0] [-moz-appearance:none] [-webkit-appearance:none] focus:border-[#f59e0b] focus:outline-none"
+                    className="w-full cursor-pointer appearance-none rounded-lg border border-white/[0.08] bg-[#18181B] bg-none py-2 pr-8 pl-3 font-mono text-xs text-[#FAFAFA] [-moz-appearance:none] [-webkit-appearance:none] focus:border-white/25 focus:outline-none"
                   >
                     <option value="gemini-3.5-flash-lite">
                       gemini-3.5-flash-lite (Econômico)
@@ -1872,16 +2027,16 @@ export function HUD({
                     </option>
                     <option value="gemini-helium">gemini-helium</option>
                   </select>
-                  <ChevronDown className="pointer-events-none absolute right-3 h-4 w-4 text-[#9aa4b8]" />
+                  <ChevronDown className="pointer-events-none absolute right-2.5 h-3.5 w-3.5 text-[#8A8A96]" />
                 </div>
 
                 <div className="space-y-1.5 pt-1">
                   <div className="flex items-center justify-between text-xs">
-                    <span className="inline-flex items-center gap-1.5 font-semibold text-[#e6ebf4]">
-                      <Sliders className="h-4 w-4 text-[#9aa4b8]" />
+                    <span className="inline-flex items-center gap-1.5 text-[#B4B4BE]">
+                      <Sliders className="h-3.5 w-3.5 text-[#8A8A96]" />
                       Delay da fila (Híbrido)
                     </span>
-                    <span className="font-mono tabular-nums text-[#f8f6f0]">
+                    <span className="font-mono text-[11px] tabular-nums text-[#FAFAFA]">
                       {house.hybridDelayMs} ms
                     </span>
                   </div>
@@ -1892,33 +2047,35 @@ export function HUD({
                     step={100}
                     value={house.hybridDelayMs}
                     onChange={(e) => onChangeHybridDelay(Number(e.target.value))}
-                    className="w-full accent-[#f59e0b]"
+                    className="w-full accent-[#FAFAFA]"
                   />
                 </div>
               </section>
 
               {/* Save Export / Import / Reset */}
-              <section className="space-y-3 border-t border-white/10 pt-4">
-                <h2 className="text-[15px] font-semibold text-[#f8f6f0]">
+              <section className="space-y-2.5 border-t border-white/[0.08] pt-3.5">
+                <h2 className="text-[13px] font-semibold tracking-tight text-[#FAFAFA]">
                   Save da Partida
                 </h2>
-                <div className="grid grid-cols-2 gap-2.5">
-                  <button
+                <div className="grid grid-cols-2 gap-2">
+                  <Button
                     type="button"
+                    size="sm"
+                    variant="secondary"
                     onClick={onExportSave}
-                    className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-white/12 bg-white/[0.05] px-3 py-2 text-xs font-medium text-[#f8f6f0] transition-colors hover:bg-white/[0.11]"
                   >
-                    <Download className="h-4 w-4" />
+                    <Download className="h-3.5 w-3.5 text-[#B4B4BE]" />
                     Exportar
-                  </button>
-                  <button
+                  </Button>
+                  <Button
                     type="button"
+                    size="sm"
+                    variant="secondary"
                     onClick={() => fileInputRef.current?.click()}
-                    className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-white/12 bg-white/[0.05] px-3 py-2 text-xs font-medium text-[#f8f6f0] transition-colors hover:bg-white/[0.11]"
                   >
-                    <Upload className="h-4 w-4" />
+                    <Upload className="h-3.5 w-3.5 text-[#B4B4BE]" />
                     Importar
-                  </button>
+                  </Button>
                   <input
                     ref={fileInputRef}
                     type="file"
@@ -1928,35 +2085,37 @@ export function HUD({
                   />
                 </div>
                 {importStatus && (
-                  <p className="text-xs text-[#b8c2d6]">{importStatus}</p>
+                  <p className="text-xs text-[#B4B4BE]">{importStatus}</p>
                 )}
 
                 {!confirmReset ? (
-                  <button
+                  <Button
                     type="button"
+                    size="sm"
+                    variant="destructive"
                     onClick={() => setConfirmReset(true)}
-                    className="inline-flex w-full items-center justify-center gap-2 rounded-xl border border-rose-500/30 bg-rose-950/30 px-3 py-2.5 text-xs font-semibold text-rose-200 transition-colors hover:bg-rose-950/55"
+                    className="w-full"
                   >
-                    <RotateCcw className="h-4 w-4" />
+                    <RotateCcw className="h-3.5 w-3.5" />
                     Reiniciar Casa do Turno 1
-                  </button>
+                  </Button>
                 ) : (
-                  <div className="flex items-center gap-2 rounded-xl border border-rose-500/40 bg-rose-950/45 p-3 text-xs">
-                    <span className="flex-1 text-rose-100">Confirmar reinício?</span>
+                  <div className="flex items-center gap-2 rounded-lg border border-white/[0.08] bg-[#18181B] p-2.5 text-xs">
+                    <span className="flex-1 text-[#FAFAFA]">Confirmar reinício?</span>
                     <button
                       type="button"
                       onClick={() => {
                         onResetHouse();
                         setConfirmReset(false);
                       }}
-                      className="rounded-lg bg-rose-500 px-3 py-1 font-semibold text-white"
+                      className="rounded-md bg-[#F43F5E] px-2.5 py-1 text-xs font-medium text-[#FAFAFA]"
                     >
                       Sim
                     </button>
                     <button
                       type="button"
                       onClick={() => setConfirmReset(false)}
-                      className="rounded-lg border border-white/15 px-3 py-1 text-[#d6dbe6]"
+                      className="rounded-md border border-white/[0.08] px-2.5 py-1 text-xs text-[#A1A1AA] hover:text-[#FAFAFA]"
                     >
                       Não
                     </button>
@@ -1965,8 +2124,9 @@ export function HUD({
               </section>
             </div>
           )}
-        </aside>
-      )}
+          </motion.aside>
+        )}
+      </AnimatePresence>
     </>
   );
 }

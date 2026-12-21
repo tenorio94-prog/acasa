@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+} from 'react';
 import { ConfessionalModal } from './components/ConfessionalModal';
 import { House3D, type CameraPreset } from './components/House3D';
 import { BroadcastBottomDock, HUD, type SidebarTab } from './components/HUD';
@@ -50,6 +57,7 @@ export default function App() {
   );
   const [activeTab, setActiveTab] = useState<SidebarTab>('feed');
   const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [sidebarWidth, setSidebarWidth] = useState(340);
   const [unreadCount, setUnreadCount] = useState(0);
   const [showBubbles, setShowBubbles] = useState(true);
   const [directorTvMode, setDirectorTvMode] = useState(true);
@@ -502,11 +510,33 @@ export default function App() {
 
   return (
     <div
-      className="flex h-screen w-screen flex-col overflow-hidden bg-[#0a0f1c] text-[#f8f6f0]"
+      className="relative h-screen w-screen overflow-hidden bg-[#09090B] text-[#FAFAFA]"
       data-turn={house.turn}
       data-phase={house.phase}
       data-mode={house.mode}
     >
+      {/* Full-Bleed 100% Spatial 3D Stage */}
+      <main className="fixed inset-0 h-screen w-screen">
+        <House3D
+          house={house}
+          selectedResidentId={selectedResidentId}
+          cameraPreset={cameraPreset}
+          cameraPresetVersion={cameraPresetVersion}
+          directorTvMode={directorTvMode}
+          activeBeat={activeBeat}
+          showBubbles={showBubbles}
+          rightSafeInset={sidebarOpen ? sidebarWidth + 24 : 16}
+          onSelectResident={handleSelectResident}
+        />
+
+        {/* Subtle Theatrical Radial Vignette for focus & floating control legibility */}
+        <div
+          aria-hidden="true"
+          className="pointer-events-none fixed inset-0 z-[5] bg-[radial-gradient(ellipse_at_center,transparent_48%,rgba(9,9,11,0.54)_100%)]"
+        />
+      </main>
+
+      {/* Floating Top 3 Islands + Floating Right Inspector */}
       <HUD
         house={house}
         isPlaying={isPlaying}
@@ -515,6 +545,7 @@ export default function App() {
         selectedResidentId={selectedResidentId}
         activeTab={activeTab}
         sidebarOpen={sidebarOpen}
+        sidebarWidth={sidebarWidth}
         unreadCount={unreadCount}
         turnError={turnError}
         isMuted={isMuted}
@@ -544,6 +575,9 @@ export default function App() {
         onSelectResident={handleSelectResident}
         onChangeTab={setActiveTab}
         onToggleSidebar={() => setSidebarOpen((o) => !o)}
+        onResizeSidebar={(nextWidth: number) =>
+          setSidebarWidth(Math.max(300, Math.min(480, Math.round(nextWidth))))
+        }
         onTriggerDirectorEvent={handleTriggerDirectorEvent}
         onLeakEntry={handleLeakEntry}
         onStartVote={() => void startVoteSession()}
@@ -555,51 +589,47 @@ export default function App() {
         onResetHouse={handleResetHouse}
       />
 
-      {/* Main 3D Stage + Centered Broadcast Bottom Dock */}
-      <main
-        className={`relative min-h-0 flex-1 transition-[padding] duration-200 ${
-          sidebarOpen ? 'lg:pr-[392px]' : ''
+      {/* Floating Broadcast TV Bottom Dock (Lower-Third + Camera Bar) */}
+      <div
+        style={
+          {
+            '--sidebar-offset': `${sidebarWidth + 12}px`,
+          } as CSSProperties
+        }
+        className={`pointer-events-none fixed inset-x-0 bottom-3 z-20 px-3 transition-[padding] duration-200 ${
+          sidebarOpen ? 'lg:pr-[var(--sidebar-offset)]' : ''
         }`}
       >
-        <div className="relative h-full w-full">
-          <House3D
-            house={house}
-            selectedResidentId={selectedResidentId}
-            cameraPreset={cameraPreset}
-            cameraPresetVersion={cameraPresetVersion}
-            directorTvMode={directorTvMode}
-            activeBeat={activeBeat}
-            showBubbles={showBubbles}
-            onSelectResident={handleSelectResident}
-          />
-
-          <BroadcastBottomDock
-            directorTvMode={directorTvMode}
-            cameraPreset={cameraPreset}
-            showBubbles={showBubbles}
-            beats={beats}
-            activeBeatIndex={safeBeatIndex}
-            beatPaused={beatPaused}
-            onToggleDirectorTv={handleToggleDirectorTv}
-            onSelectCameraPreset={handleSelectCameraPreset}
-            onToggleBubbles={() => setShowBubbles((b) => !b)}
-            onPrevBeat={() => {
-              setBeatPaused(true);
-              setActiveBeatIndex((i) =>
-                i > 0 ? i - 1 : Math.max(0, beats.length - 1),
-              );
-            }}
-            onNextBeat={() => {
-              setBeatPaused(true);
-              setActiveBeatIndex((i) =>
-                beats.length > 0 ? (i + 1) % beats.length : 0,
-              );
-            }}
-            onToggleBeatPause={() => setBeatPaused((p) => !p)}
-            onSelectResident={handleSelectResident}
-          />
-        </div>
-      </main>
+        <BroadcastBottomDock
+          directorTvMode={directorTvMode}
+          cameraPreset={cameraPreset}
+          showBubbles={showBubbles}
+          beats={beats}
+          activeBeatIndex={safeBeatIndex}
+          beatPaused={beatPaused}
+          onToggleDirectorTv={handleToggleDirectorTv}
+          onSelectCameraPreset={handleSelectCameraPreset}
+          onToggleBubbles={() => setShowBubbles((b) => !b)}
+          onSelectBeat={(idx) => {
+            setBeatPaused(true);
+            setActiveBeatIndex(idx);
+          }}
+          onPrevBeat={() => {
+            setBeatPaused(true);
+            setActiveBeatIndex((i) =>
+              i > 0 ? i - 1 : Math.max(0, beats.length - 1),
+            );
+          }}
+          onNextBeat={() => {
+            setBeatPaused(true);
+            setActiveBeatIndex((i) =>
+              beats.length > 0 ? (i + 1) % beats.length : 0,
+            );
+          }}
+          onToggleBeatPause={() => setBeatPaused((p) => !p)}
+          onSelectResident={handleSelectResident}
+        />
+      </div>
 
       <ResidentEditorModal
         isOpen={editorOpen}

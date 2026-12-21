@@ -99,23 +99,20 @@ export function VoteCeremonyModal({
       role="dialog"
       aria-modal="true"
       aria-label="Apuração da Votação Secreta"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-[#060912]/78 p-4 backdrop-blur-sm"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[#09090B]/80 p-4 backdrop-blur-sm"
     >
-      <div className="flex max-h-[90vh] w-full max-w-[680px] flex-col overflow-hidden rounded-2xl border border-rose-400/25 bg-[#0d1424]/92 text-[#f8f6f0] shadow-[inset_0_1px_0_rgba(255,255,255,0.08),0_28px_72px_rgba(0,0,0,0.72)] backdrop-blur-xl">
+      <div className="flex max-h-[90vh] w-full max-w-[660px] flex-col overflow-hidden rounded-2xl border border-white/10 bg-[#111113] text-[#FAFAFA] shadow-2xl">
         {/* Header */}
-        <div className="flex items-center justify-between gap-3 border-b border-white/10 px-5 py-4">
+        <div className="flex items-center justify-between gap-3 border-b border-white/[0.08] px-5 py-4">
           <div className="flex items-center gap-3">
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-rose-400/35 bg-rose-500/15 text-rose-300">
-              <Vote className="h-[18px] w-[18px]" />
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-white/[0.08] bg-[#18181B] text-[#F43F5E]">
+              <Vote className="h-4 w-4" />
             </div>
             <div>
-              <h2
-                className="text-[17px] font-semibold tracking-tight text-[#f8f6f0]"
-                style={{ fontFamily: 'var(--font-display)' }}
-              >
+              <h2 className="text-[15px] font-semibold tracking-tight text-[#FAFAFA]">
                 Votação Secreta · Eliminação
               </h2>
-              <p className="text-xs text-[#9aa4b8]">
+              <p className="text-xs text-[#71717A] tabular-nums">
                 {isLoading
                   ? 'Os moradores estão depositando seus votos em sigilo...'
                   : voteResult
@@ -129,22 +126,22 @@ export function VoteCeremonyModal({
             type="button"
             onClick={onClose}
             aria-label="Fechar apuração da votação"
-            className="rounded-xl border border-white/10 bg-white/5 p-2 text-[#c8d0e0] transition-colors hover:bg-white/12 hover:text-white"
+            className="flex h-8 w-8 items-center justify-center rounded-lg text-[#71717A] transition-colors hover:bg-[#18181B] hover:text-[#FAFAFA]"
           >
-            <X className="h-[18px] w-[18px]" />
+            <X className="h-4 w-4" />
           </button>
         </div>
 
         {/* Body */}
-        <div className="flex-1 space-y-4 overflow-y-auto p-5">
+        <div className="flex-1 space-y-3.5 overflow-y-auto p-5">
           {isLoading && (
-            <div className="flex flex-col items-center justify-center gap-3 rounded-2xl border border-white/10 bg-[#080d18]/75 py-12 text-center">
-              <Loader2 className="h-7 w-7 animate-spin text-[#f59e0b]" />
+            <div className="flex flex-col items-center justify-center gap-3 rounded-xl border border-white/[0.08] bg-[#18181B] py-12 text-center">
+              <Loader2 className="h-6 w-6 animate-spin text-[#F59E0B]" />
               <div className="space-y-1">
-                <p className="text-sm font-semibold text-[#f8f6f0]">
+                <p className="text-sm font-medium text-[#FAFAFA]">
                   Recolhendo votos secretos na Sala do Aviso...
                 </p>
-                <p className="text-xs text-[#9aa4b8]">
+                <p className="text-xs text-[#71717A]">
                   Cada morador ativo decide com base em suas memórias, afinidades e vazamentos.
                 </p>
               </div>
@@ -152,20 +149,20 @@ export function VoteCeremonyModal({
           )}
 
           {!isLoading && error && (
-            <div className="space-y-3 rounded-2xl border border-rose-400/35 bg-rose-950/35 p-4">
-              <p className="text-sm font-medium text-rose-100">{error}</p>
+            <div className="space-y-3 rounded-xl border border-white/[0.08] border-l-2 border-l-[#F43F5E] bg-[#18181B] p-4">
+              <p className="text-sm text-[#FAFAFA]">{error}</p>
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
                   onClick={onRetryVote}
-                  className="rounded-xl bg-[#f59e0b] px-3.5 py-2 text-xs font-semibold text-[#0b101d] hover:bg-[#fbbf24]"
+                  className="rounded-lg border border-white/10 bg-white/[0.08] px-3 py-1.5 text-xs font-medium text-[#FAFAFA] hover:bg-white/[0.14]"
                 >
                   Tentar novamente
                 </button>
                 <button
                   type="button"
                   onClick={onFallbackOfflineVote}
-                  className="rounded-xl border border-white/15 bg-white/8 px-3.5 py-2 text-xs font-medium text-[#f8f6f0] hover:bg-white/14"
+                  className="rounded-lg border border-white/[0.08] bg-[#111113] px-3 py-1.5 text-xs font-medium text-[#A1A1AA] hover:text-[#FAFAFA]"
                 >
                   Apurar no modo Offline
                 </button>
@@ -177,42 +174,42 @@ export function VoteCeremonyModal({
             <>
               {/* Latest Revealed Ballot Spotlight */}
               {latestBallot && latestVoter && latestTarget && (
-                <div className="space-y-2.5 rounded-2xl border border-amber-400/30 bg-amber-500/[0.07] p-4 shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]">
+                <div className="space-y-2 rounded-xl border border-white/[0.08] border-l-2 border-l-[#F59E0B] bg-[#18181B] p-4">
                   <div className="flex items-center justify-between gap-2 text-xs">
                     <div className="flex items-center gap-2">
                       <span
-                        className="h-2.5 w-2.5 rounded-full"
+                        className="h-2 w-2 rounded-full"
                         style={{ backgroundColor: latestVoter.appearance.shirtColor }}
                       />
-                      <span className="font-semibold text-[#f8f6f0]">
+                      <span className="font-medium text-[#FAFAFA]">
                         {getShortResidentName(latestVoter.nickname)}
                       </span>
-                      <ArrowRight className="h-3.5 w-3.5 text-[#9aa4b8]" />
-                      <span className="inline-flex items-center gap-1.5 rounded-md border border-rose-400/35 bg-rose-500/20 px-2 py-0.5 font-semibold text-rose-200">
+                      <ArrowRight className="h-3.5 w-3.5 text-[#71717A]" />
+                      <span className="inline-flex items-center gap-1.5 rounded-md border border-white/[0.08] bg-[#111113] px-2 py-0.5 font-medium text-[#F43F5E]">
                         <span
-                          className="h-2 w-2 rounded-full"
+                          className="h-1.5 w-1.5 rounded-full"
                           style={{ backgroundColor: latestTarget.appearance.shirtColor }}
                         />
                         {getShortResidentName(latestTarget.nickname)}
                       </span>
                     </div>
-                    <span className="font-mono text-xs text-amber-300 tabular-nums">
+                    <span className="font-mono text-xs text-[#A1A1AA] tabular-nums">
                       Voto {revealedCount}/{totalBallots}
                     </span>
                   </div>
-                  <p className="text-sm leading-relaxed text-[#f8f6f0]">
+                  <p className="text-[14px] leading-relaxed text-[#FAFAFA]">
                     “{latestBallot.reason}”
                   </p>
                 </div>
               )}
 
-              {/* Animated Live Tally Bars */}
-              <div className="space-y-2.5 rounded-2xl border border-white/10 bg-[#080d18]/75 p-4">
+              {/* Live Tally Bars */}
+              <div className="space-y-2.5 rounded-xl border border-white/[0.08] bg-[#18181B] p-4">
                 <div className="flex items-center justify-between text-xs">
-                  <span className="font-semibold text-[#e6ebf4]">
+                  <span className="font-medium text-[#FAFAFA]">
                     Placar parcial da votação
                   </span>
-                  <span className="font-mono text-[#9aa4b8] tabular-nums">
+                  <span className="font-mono text-[11px] text-[#71717A] tabular-nums">
                     {revealedCount}/{totalBallots} urnas abertas
                   </span>
                 </div>
@@ -225,26 +222,26 @@ export function VoteCeremonyModal({
                     return (
                       <div key={item.id} className="space-y-1">
                         <div className="flex items-center justify-between text-xs">
-                          <span className="inline-flex items-center gap-2 font-semibold text-[#f8f6f0]">
+                          <span className="inline-flex items-center gap-2 font-medium text-[#FAFAFA]">
                             <span
-                              className="h-2.5 w-2.5 rounded-full"
+                              className="h-2 w-2 rounded-full"
                               style={{ backgroundColor: res.appearance.shirtColor }}
                             />
                             {res.nickname}
                             {isOut && (
-                              <span className="rounded-md bg-rose-500/25 px-1.5 py-0.5 font-mono text-xs font-semibold text-rose-200 uppercase">
+                              <span className="font-mono text-[11px] font-medium text-[#F43F5E] uppercase">
                                 Eliminado
                               </span>
                             )}
                           </span>
-                          <span className="font-mono font-semibold text-[#dbe2ef] tabular-nums">
+                          <span className="font-mono text-xs font-medium text-[#A1A1AA] tabular-nums">
                             {item.count} {item.count === 1 ? 'voto' : 'votos'}
                           </span>
                         </div>
-                        <div className="h-2.5 w-full overflow-hidden rounded-full bg-white/10">
+                        <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/[0.08]">
                           <div
                             className={`h-full rounded-full transition-all duration-500 ${
-                              isOut ? 'bg-rose-500' : 'bg-[#f59e0b]'
+                              isOut ? 'bg-[#F43F5E]' : 'bg-[#E4E4E7]'
                             }`}
                             style={{ width: `${pct}%` }}
                           />
@@ -257,24 +254,24 @@ export function VoteCeremonyModal({
 
               {/* Scrollable log of revealed ballots */}
               {visibleBallots.length > 1 && (
-                <details className="rounded-2xl border border-white/8 bg-white/[0.025] px-3.5 py-2.5">
-                  <summary className="cursor-pointer text-xs font-semibold text-[#b8c2d6]">
+                <details className="rounded-xl border border-white/[0.08] bg-[#18181B] px-3.5 py-2.5">
+                  <summary className="cursor-pointer text-xs font-medium text-[#A1A1AA]">
                     Ver histórico dos votos revelados ({visibleBallots.length})
                   </summary>
-                  <ul className="mt-2.5 space-y-1.5 border-t border-white/8 pt-2.5 text-xs">
+                  <ul className="mt-2.5 space-y-1.5 border-t border-white/[0.08] pt-2.5 text-xs">
                     {visibleBallots.map((b, idx) => {
                       const v = residentMap.get(b.voterId);
                       const t = residentMap.get(b.targetId);
                       return (
                         <li
                           key={`${b.voterId}-${idx}`}
-                          className="rounded-xl border border-white/6 bg-[#080d18]/65 px-3 py-2 text-[#cbd5e1]"
+                          className="rounded-lg border border-white/[0.06] bg-[#111113] px-3 py-2 text-[#A1A1AA]"
                         >
-                          <span className="font-semibold text-[#f8f6f0]">
+                          <span className="font-medium text-[#FAFAFA]">
                             {getShortResidentName(v?.nickname ?? b.voterId)}
                           </span>{' '}
                           votou em{' '}
-                          <span className="font-semibold text-rose-300">
+                          <span className="font-medium text-[#F43F5E]">
                             {getShortResidentName(t?.nickname ?? b.targetId)}
                           </span>
                           : “{b.reason}”
@@ -287,27 +284,27 @@ export function VoteCeremonyModal({
 
               {/* Final Elimination Verdict */}
               {allRevealed && eliminatedResident && (
-                <div className="space-y-3 rounded-2xl border border-rose-400/45 bg-rose-950/35 p-4 shadow-lg">
-                  <div className="flex items-center gap-2 text-xs font-semibold tracking-wide text-rose-200 uppercase">
-                    <UserX className="h-4 w-4 text-rose-400" />
+                <div className="space-y-3 rounded-xl border border-white/[0.08] border-l-2 border-l-[#F43F5E] bg-[#18181B] p-4">
+                  <div className="flex items-center gap-2 font-mono text-[11px] font-medium tracking-wide text-[#F43F5E] uppercase">
+                    <UserX className="h-3.5 w-3.5" />
                     Eliminação Confirmada na Apuração
                   </div>
 
                   {voteResult.tieBreakerNote && (
-                    <div className="flex items-start gap-2 rounded-xl border border-amber-400/25 bg-amber-950/30 px-3 py-2 text-xs leading-relaxed text-amber-200">
-                      <Scale className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" />
+                    <div className="flex items-start gap-2 rounded-lg border border-white/[0.06] bg-[#111113] px-3 py-2 text-xs leading-relaxed text-[#A1A1AA]">
+                      <Scale className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#F59E0B]" />
                       <span>{voteResult.tieBreakerNote}</span>
                     </div>
                   )}
 
-                  <div className="flex items-center gap-3">
+                  <div className="flex items-center gap-2.5">
                     <span
-                      className="h-4 w-4 shrink-0 rounded-full ring-2 ring-rose-300/50"
+                      className="h-3 w-3 shrink-0 rounded-full"
                       style={{
                         backgroundColor: eliminatedResident.appearance.shirtColor,
                       }}
                     />
-                    <p className="text-[16px] font-semibold text-[#f8f6f0]">
+                    <p className="text-[15px] font-semibold text-[#FAFAFA] tabular-nums">
                       {eliminatedResident.name} deixa a casa com{' '}
                       {voteResult.tally[eliminatedResident.id] ?? 0}{' '}
                       {(voteResult.tally[eliminatedResident.id] ?? 0) === 1
@@ -316,7 +313,7 @@ export function VoteCeremonyModal({
                     </p>
                   </div>
 
-                  <p className="rounded-xl border border-white/10 bg-[#080d18]/75 px-3.5 py-2.5 text-sm italic leading-relaxed text-[#f1efe9]">
+                  <p className="rounded-lg border border-white/[0.06] bg-[#111113] px-3.5 py-2.5 text-[13px] italic leading-relaxed text-[#E4E4E7]">
                     “{voteResult.farewell}”
                   </p>
                 </div>
@@ -327,37 +324,37 @@ export function VoteCeremonyModal({
 
         {/* Footer Controls */}
         {!isLoading && !error && voteResult && (
-          <div className="flex flex-wrap items-center justify-between gap-2.5 border-t border-white/10 bg-[#080d18]/75 px-5 py-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-2.5 border-t border-white/[0.08] bg-[#111113] px-5 py-3">
             {!allRevealed ? (
               <>
                 <button
                   type="button"
                   onClick={handleRevealAll}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-white/12 bg-white/[0.06] px-3.5 py-2 text-xs font-medium text-[#e6ebf4] transition-colors hover:bg-white/[0.12]"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.08] bg-[#18181B] px-3 py-1.5 text-xs font-medium text-[#A1A1AA] transition-colors hover:bg-[#222226] hover:text-[#FAFAFA]"
                 >
-                  <Eye className="h-4 w-4" />
+                  <Eye className="h-3.5 w-3.5" />
                   Revelar todos
                 </button>
                 <button
                   type="button"
                   onClick={handleNextVote}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-[#f59e0b] px-4 py-2 text-xs font-semibold text-[#0b101d] transition-colors hover:bg-[#fbbf24]"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-white/10 bg-white/[0.08] px-3.5 py-1.5 text-xs font-medium text-[#FAFAFA] transition-colors hover:bg-white/[0.14]"
                 >
                   Próximo voto
-                  <ArrowRight className="h-4 w-4" />
+                  <ArrowRight className="h-3.5 w-3.5" />
                 </button>
               </>
             ) : (
               <>
-                <span className="text-xs text-[#9aa4b8]">
+                <span className="text-xs text-[#71717A]">
                   A saída é irreversível nesta partida.
                 </span>
                 <button
                   type="button"
                   onClick={() => onConfirmElimination(voteResult)}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-rose-500 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-rose-400"
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#F43F5E] px-3.5 py-1.5 text-xs font-semibold text-[#FAFAFA] transition-colors hover:bg-[#FB7185]"
                 >
-                  <CheckCircle2 className="h-4 w-4" />
+                  <CheckCircle2 className="h-3.5 w-3.5" />
                   Confirmar Eliminação
                 </button>
               </>

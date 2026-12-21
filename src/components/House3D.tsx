@@ -1,6 +1,7 @@
 import { OrbitControls } from '@react-three/drei';
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
 import { Flame, Lock, Moon, Radio, Utensils, Zap } from 'lucide-react';
+import { AnimatePresence, motion } from 'motion/react';
 import { useEffect, useMemo, useRef, useState, type MutableRefObject } from 'react';
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
@@ -52,6 +53,7 @@ interface House3DProps {
   directorTvMode: boolean;
   activeBeat: SceneBeat | null;
   showBubbles: boolean;
+  rightSafeInset?: number;
   onSelectResident: (id: string) => void;
 }
 
@@ -227,11 +229,21 @@ function OverlayProjector({
   anchorsRef,
   overlayElsRef,
   featuredPairKeys,
+  rightSafeInset,
 }: {
   anchorsRef: MutableRefObject<Map<string, THREE.Vector3>>;
   overlayElsRef: MutableRefObject<Map<string, HTMLDivElement>>;
   featuredPairKeys: [string, string] | null;
+  rightSafeInset: number;
 }) {
+  const { invalidate } = useThree();
+  const rightInsetRef = useRef(rightSafeInset);
+  rightInsetRef.current = rightSafeInset;
+
+  useEffect(() => {
+    invalidate();
+  }, [rightSafeInset, invalidate]);
+
   useFrame(({ camera, size }) => {
     if (size.width === 0 || size.height === 0) return;
 
@@ -309,6 +321,8 @@ function OverlayProjector({
       }
     }
 
+    const effectiveRightInset = size.width >= 1024 ? rightInsetRef.current : 16;
+
     for (const [key, el] of overlayElsRef.current.entries()) {
       const pos = screenCoords.get(key);
       if (!pos || !pos.visible) {
@@ -317,6 +331,47 @@ function OverlayProjector({
       }
       el.style.transform = `translate3d(${pos.x.toFixed(1)}px, ${pos.y.toFixed(1)}px, 0) translate(-50%, -100%)`;
       el.style.visibility = 'visible';
+
+      // Clamp 2D speech bubbles strictly inside the visible viewport & outside floating HUD islands
+      if (key.startsWith('resident:')) {
+        const bubbleWrap = el.querySelector<HTMLElement>('[data-speech-bubble-clamp]');
+        if (bubbleWrap) {
+          const bubbleEl = bubbleWrap.firstElementChild as HTMLElement | null;
+          if (bubbleEl && bubbleEl.offsetWidth > 0) {
+            const bw = bubbleEl.offsetWidth;
+            const bh = bubbleEl.offsetHeight;
+            const ch = el.offsetHeight;
+
+            const minLeft = 16;
+            const maxRight = Math.max(minLeft + bw, size.width - effectiveRightInset);
+            const naturalLeft = pos.x - bw / 2;
+            const naturalRight = pos.x + bw / 2;
+
+            let shiftX = 0;
+            if (naturalLeft < minLeft) {
+              shiftX = minLeft - naturalLeft;
+            } else if (naturalRight > maxRight) {
+              shiftX = maxRight - naturalRight;
+            }
+
+            const minTop = 68;
+            const maxBottom = Math.max(minTop + bh, size.height - 138);
+            const naturalTop = pos.y - ch;
+            const naturalBottom = naturalTop + bh;
+
+            let shiftY = 0;
+            if (naturalTop < minTop) {
+              shiftY = minTop - naturalTop;
+            } else if (naturalBottom > maxBottom) {
+              shiftY = maxBottom - naturalBottom;
+            }
+
+            bubbleWrap.style.transform = `translate3d(${shiftX.toFixed(1)}px, ${shiftY.toFixed(1)}px, 0)`;
+          } else if (bubbleWrap.style.transform) {
+            bubbleWrap.style.transform = '';
+          }
+        }
+      }
     }
   });
 
@@ -1373,6 +1428,7 @@ export function House3D({
   directorTvMode,
   activeBeat,
   showBubbles,
+  rightSafeInset = 16,
   onSelectResident,
 }: House3DProps) {
   const isSoftwareGl = useMemo(() => detectSoftwareWebGL(), []);
@@ -1493,19 +1549,19 @@ export function House3D({
 
   if (contextLost) {
     return (
-      <div className="flex h-full w-full items-center justify-center bg-[#141821] p-6 text-center">
-        <div className="max-w-sm space-y-2">
-          <p className="text-sm font-semibold text-[#f4f2ee]">
+      <div className="flex h-full w-full items-center justify-center bg-[#09090B] p-6 text-center">
+        <div className="max-w-sm space-y-2 rounded-xl border border-white/[0.08] bg-[#111113] p-5">
+          <p className="text-sm font-semibold text-[#FAFAFA]">
             Contexto 3D reiniciando
           </p>
-          <p className="text-xs text-[#9ea6b8]">
+          <p className="text-xs text-[#A1A1AA]">
             A placa gráfica pausou a visualização da maquete. Clique abaixo para
             recarregar.
           </p>
           <button
             type="button"
             onClick={() => setContextLost(false)}
-            className="mt-2 rounded bg-[#e59a3c] px-4 py-2 text-xs font-semibold text-[#111318]"
+            className="mt-2 rounded-lg bg-[#F59E0B] px-3.5 py-2 text-xs font-semibold text-[#09090B] transition-colors hover:bg-[#FBBF24]"
           >
             Restaurar maquete 3D
           </button>
@@ -1516,7 +1572,7 @@ export function House3D({
 
   return (
     <div
-      className="relative h-full w-full overflow-hidden bg-[#161c26]"
+      className="relative h-full w-full overflow-hidden bg-[#09090B]"
       data-testid="house-3d-viewport"
     >
       <WebGLErrorBoundary onReset={() => setContextLost(false)}>
@@ -1619,6 +1675,7 @@ export function House3D({
           <OverlayProjector
             anchorsRef={anchorsRef}
             overlayElsRef={overlayElsRef}
+            rightSafeInset={rightSafeInset}
             featuredPairKeys={
               directorTvMode &&
               activeBeat?.primaryResidentId &&
@@ -1662,14 +1719,20 @@ export function House3D({
           className="absolute top-0 left-0 z-20 will-change-transform"
         >
           {showFridgeTooltip && (
-            <div
-              className={`rounded-xl border px-3 py-1.5 font-mono text-xs font-semibold tabular-nums whitespace-nowrap shadow-xl backdrop-blur-md ${
-                house.foodStock <= 4
-                  ? 'border-rose-400/50 bg-rose-950/85 text-rose-100'
-                  : 'border-white/15 bg-[#0d1424]/85 text-amber-200'
-              }`}
-            >
-              Geladeira · {house.foodStock} porções
+            <div className="flex items-center gap-2 rounded-xl border border-white/[0.1] bg-[#111114]/88 px-2.5 py-1.5 font-mono text-xs font-medium text-[#FAFAFA] tabular-nums whitespace-nowrap shadow-[0_12px_32px_rgba(0,0,0,0.55),inset_0_1px_0_rgba(255,255,255,0.08)] backdrop-blur-xl">
+              <span
+                className={`h-1.5 w-1.5 rounded-full ${
+                  house.foodStock <= 4 ? 'bg-[#F43F5E]' : 'bg-[#10B981]'
+                }`}
+              />
+              <span className="text-[#B4B4BE]">Geladeira</span>
+              <span
+                className={
+                  house.foodStock <= 4 ? 'text-[#F43F5E]' : 'text-[#FAFAFA]'
+                }
+              >
+                {house.foodStock}
+              </span>
             </div>
           )}
         </div>
@@ -1687,18 +1750,18 @@ export function House3D({
             >
               <span
                 aria-hidden="true"
-                className="animate-speaker-wave pointer-events-none absolute -inset-2 rounded-full border-2 border-amber-400/70"
+                className="animate-speaker-wave pointer-events-none absolute -inset-2 rounded-full border border-[#F59E0B]/60"
               />
-              <div className="relative flex items-center gap-1.5 rounded-full border border-amber-400/75 bg-[#0d1424]/90 px-3 py-1 text-xs font-semibold text-amber-200 shadow-[0_10px_28px_rgba(245,158,11,0.35)] backdrop-blur-md whitespace-nowrap">
-                <Radio className="h-3.5 w-3.5 text-[#fbbf24]" />
+              <div className="relative flex items-center gap-1.5 rounded-full border border-white/[0.12] bg-[#111114]/88 px-3 py-1 text-xs font-medium text-[#FAFAFA] shadow-[0_12px_32px_rgba(0,0,0,0.55),inset_0_1px_0_rgba(255,255,255,0.08)] backdrop-blur-xl whitespace-nowrap">
+                <Radio className="h-3.5 w-3.5 text-[#F59E0B]" />
                 <span>{activeBeat.speakerName}</span>
-                <span className="h-2 w-2 rounded-full bg-[#f59e0b]" />
+                <span className="h-1.5 w-1.5 rounded-full bg-[#F59E0B]" />
               </div>
             </div>
           )}
         </div>
 
-        {/* Active Resident Overlays: Full pill for featured scene cast; tiny colored dot for off-scene cast in Director TV */}
+        {/* Active Resident Overlays: Studio Dark dark-glass speech bubbles & compact 6px-dot name capsules */}
         {activeResidents.map((resident) => {
           const shortName = getShortResidentName(resident.nickname);
           const miniStatus = getResidentMiniStatus(resident);
@@ -1737,10 +1800,10 @@ export function House3D({
                 <span
                   key={`delta-${activeBeat.id}`}
                   data-testid="floating-affinity-delta"
-                  className={`animate-float-delta pointer-events-none absolute -top-7 left-1/2 -translate-x-1/2 rounded-full border px-2 py-0.5 font-mono text-xs font-bold shadow-lg backdrop-blur-md tabular-nums ${
+                  className={`animate-float-delta pointer-events-none absolute -top-7 left-1/2 -translate-x-1/2 rounded-full border border-white/[0.11] bg-[#111114]/90 px-2 py-0.5 font-mono text-[11px] font-semibold shadow-lg backdrop-blur-xl tabular-nums ${
                     activeBeat.deltaAffinity > 0
-                      ? 'border-emerald-400/60 bg-emerald-950/90 text-emerald-300'
-                      : 'border-rose-400/60 bg-rose-950/90 text-rose-300'
+                      ? 'text-[#10B981]'
+                      : 'text-[#F43F5E]'
                   }`}
                 >
                   {activeBeat.deltaAffinity > 0
@@ -1749,48 +1812,58 @@ export function House3D({
                 </span>
               )}
 
-              {/* Single Featured Broadcast Speech Bubble — Glassmorphism & full untruncated text */}
-              {bubble && (
-                <button
-                  type="button"
-                  onClick={() => onSelectResident(resident.id)}
-                  className={`pointer-events-auto relative mb-2 min-w-[160px] max-w-[288px] rounded-2xl px-3.5 py-2.5 text-left text-[13px] leading-snug backdrop-blur-md transition-transform hover:scale-[1.01] ${
-                    bubble.isWhisper
-                      ? 'border border-violet-400/35 bg-[#23143d]/85 italic text-violet-100 shadow-[inset_0_1px_0_rgba(255,255,255,0.1),0_14px_34px_rgba(0,0,0,0.5)]'
-                      : bubble.isPrimary
-                        ? 'border border-amber-400/45 bg-[#0d1424]/85 font-medium text-[#f8f6f0] shadow-[inset_0_1px_0_rgba(255,255,255,0.1),0_14px_34px_rgba(0,0,0,0.5)]'
-                        : 'border border-white/15 bg-[#0d1424]/80 text-[#edf1f8] shadow-[inset_0_1px_0_rgba(255,255,255,0.08),0_12px_28px_rgba(0,0,0,0.45)]'
-                  }`}
-                >
-                  {bubble.isWhisper && (
-                    <span className="mb-1 inline-flex items-center gap-1.5 rounded-md bg-violet-500/30 px-2 py-0.5 font-mono text-xs font-semibold not-italic tracking-wide text-violet-200 uppercase">
-                      <Lock className="h-3.5 w-3.5" />
-                      Segredo
-                    </span>
+              {/* Clamped Animated Studio Speech Bubble (never overflows viewport edges or HUD islands) */}
+              <div
+                data-speech-bubble-clamp
+                className="pointer-events-none flex justify-center will-change-transform"
+              >
+                <AnimatePresence mode="wait">
+                  {bubble && (
+                    <motion.button
+                      key={`${resident.id}-${bubble.text.slice(0, 24)}`}
+                      type="button"
+                      data-testid="resident-speech-bubble"
+                      initial={{ opacity: 0, y: 6, scale: 0.96 }}
+                      animate={{ opacity: 1, y: 0, scale: 1 }}
+                      exit={{ opacity: 0, y: 3, scale: 0.96 }}
+                      transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
+                      onClick={() => onSelectResident(resident.id)}
+                      className={`pointer-events-auto relative mb-2 min-w-[172px] max-w-[300px] rounded-xl border bg-[#111114]/88 px-3.5 py-2.5 text-left text-[13px] leading-snug text-[#FAFAFA] shadow-[0_16px_42px_rgba(0,0,0,0.6),inset_0_1px_0_rgba(255,255,255,0.08)] backdrop-blur-xl transition-colors hover:bg-[#18181D]/92 ${
+                        bubble.isWhisper
+                          ? 'border-[#A855F7]/30 italic'
+                          : 'border-white/[0.11]'
+                      }`}
+                    >
+                      {bubble.isWhisper && (
+                        <span className="mb-1.5 flex items-center gap-1.5 border-b border-dashed border-[#A855F7]/35 pb-1 font-mono text-[10px] font-medium not-italic tracking-wider text-[#C084FC] uppercase">
+                          <span className="h-1.5 w-1.5 rounded-full bg-[#A855F7]" />
+                          <Lock className="h-3 w-3" />
+                          Segredo
+                        </span>
+                      )}
+                      <span className="block whitespace-normal break-words text-[#FAFAFA]">
+                        {bubble.text}
+                      </span>
+                    </motion.button>
                   )}
-                  <span className="block whitespace-normal break-words">
-                    {bubble.text}
-                  </span>
-                </button>
-              )}
+                </AnimatePresence>
+              </div>
 
               {/* Hover-only stats tooltip (full name, mood, energy, hunger) */}
               {isHovered && !bubble && (
-                <div className="mb-1.5 flex items-center gap-2 rounded-xl border border-white/15 bg-[#0d1424]/88 px-3 py-1.5 text-xs text-[#e8edf6] whitespace-nowrap shadow-xl backdrop-blur-md tabular-nums">
-                  <span className="font-semibold text-[#f8f6f0]">
+                <div className="mb-1.5 flex items-center gap-2 rounded-xl border border-white/[0.1] bg-[#111114]/88 px-2.5 py-1 text-xs text-[#B4B4BE] whitespace-nowrap shadow-[0_12px_32px_rgba(0,0,0,0.55),inset_0_1px_0_rgba(255,255,255,0.08)] backdrop-blur-xl tabular-nums">
+                  <span className="font-medium text-[#FAFAFA]">
                     {resident.nickname}
                   </span>
-                  <span className="text-white/30">·</span>
-                  <span className="text-[#b8c2d6]">
-                    {getResidentMoodWord(resident.mood)}
-                  </span>
-                  <span className="text-white/30">·</span>
-                  <span className="inline-flex items-center gap-1 font-mono text-sky-300">
-                    <Zap className="h-3.5 w-3.5" />
+                  <span className="text-white/20">·</span>
+                  <span>{getResidentMoodWord(resident.mood)}</span>
+                  <span className="text-white/20">·</span>
+                  <span className="inline-flex items-center gap-1 font-mono text-[#FAFAFA]">
+                    <Zap className="h-3 w-3 text-[#B4B4BE]" />
                     {resident.energy}
                   </span>
-                  <span className="inline-flex items-center gap-1 font-mono text-amber-300">
-                    <Utensils className="h-3.5 w-3.5" />
+                  <span className="inline-flex items-center gap-1 font-mono text-[#FAFAFA]">
+                    <Utensils className="h-3 w-3 text-[#B4B4BE]" />
                     {resident.hunger}
                   </span>
                 </div>
@@ -1806,15 +1879,15 @@ export function House3D({
                   onMouseEnter={() => setHoveredResidentId(resident.id)}
                   onMouseLeave={() => setHoveredResidentId(null)}
                   title={`${resident.nickname} — ${getResidentMoodWord(resident.mood)} | Energia ${resident.energy} | Fome ${resident.hunger}`}
-                  className="pointer-events-auto flex items-center gap-1 rounded-full border border-white/40 bg-[#0d1424]/70 p-1 opacity-75 shadow backdrop-blur-sm transition-all hover:scale-125 hover:opacity-100"
+                  className="pointer-events-auto flex items-center justify-center rounded-full border border-white/15 bg-[#18181B]/85 p-1 opacity-75 shadow backdrop-blur-sm transition-all hover:scale-125 hover:opacity-100"
                 >
                   <span
-                    className="block h-2.5 w-2.5 rounded-full"
+                    className="block h-2 w-2 rounded-full"
                     style={{ backgroundColor: resident.appearance.shirtColor }}
                   />
                 </button>
               ) : (
-                /* Featured or Free-View crisp glass pill: color dot + first name + optional lucide status icon */
+                /* Compact Studio Dark Name Tag: #18181B/90 + 6px dot + hairline border */
                 <button
                   type="button"
                   data-resident-overlay={resident.id}
@@ -1822,27 +1895,27 @@ export function House3D({
                   onMouseEnter={() => setHoveredResidentId(resident.id)}
                   onMouseLeave={() => setHoveredResidentId(null)}
                   title={`${resident.nickname} — ${getResidentMoodWord(resident.mood)} | Energia ${resident.energy} | Fome ${resident.hunger}`}
-                  className={`pointer-events-auto flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-semibold tracking-tight whitespace-nowrap backdrop-blur-md transition-opacity ${
+                  className={`pointer-events-auto flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] font-medium tracking-tight whitespace-nowrap backdrop-blur-md transition-colors ${
                     isSpeaker
-                      ? 'border border-amber-400/80 bg-[#0d1424]/88 text-[#fffaf0] shadow-lg'
-                      : isListener
-                        ? 'border border-sky-400/65 bg-[#0d1424]/84 text-[#e8f4fa] shadow-md'
-                        : isSelected
-                          ? 'border border-amber-400/70 bg-[#0d1424]/88 text-[#f8f6f0]'
-                          : 'border border-white/15 bg-[#0d1424]/72 text-[#e8edf6] hover:border-white/35 hover:bg-[#0d1424]/90'
+                      ? 'border-white/25 bg-[#18181B]/95 text-[#FAFAFA] shadow-lg'
+                      : isSelected
+                        ? 'border-white/20 bg-[#18181B]/95 text-[#FAFAFA] shadow-md'
+                        : isListener
+                          ? 'border-white/15 bg-[#18181B]/90 text-[#E4E4E7]'
+                          : 'border-white/[0.08] bg-[#18181B]/88 text-[#E4E4E7] hover:border-white/20 hover:bg-[#222226]/95 hover:text-[#FAFAFA]'
                   }`}
                 >
                   <span
-                    className="inline-block h-2 w-2 shrink-0 rounded-full"
+                    className="inline-block h-1.5 w-1.5 shrink-0 rounded-full"
                     style={{ backgroundColor: resident.appearance.shirtColor }}
                   />
                   <span>{shortName}</span>
                   {miniStatus && (
                     <span
-                      className="inline-flex items-center"
+                      className="inline-flex items-center opacity-85"
                       aria-label={miniStatus.label}
                     >
-                      {renderMiniStatusIcon(miniStatus.kind, 'h-3.5 w-3.5')}
+                      {renderMiniStatusIcon(miniStatus.kind, 'h-3 w-3')}
                     </span>
                   )}
                 </button>
