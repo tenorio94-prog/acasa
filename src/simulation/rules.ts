@@ -8,11 +8,14 @@ import {
 } from './pathfinding';
 import type {
   DayPhase,
+  DayRecapScene,
+  DayRecapSummary,
   DirectorEvent,
   FeedEntry,
   GridPoint,
   HouseState,
   ResidentActionType,
+  ResidentGender,
   ResidentState,
   ResidentTurnDecision,
   RoomId,
@@ -46,8 +49,30 @@ const FORBIDDEN_META_PATTERNS = [
   /\balgoritmos?\b/gi,
   /\bnpcs?\b/gi,
   /\b(?:sou uma?|como uma?)\s+ia\b/gi,
-  /\b(?:neste|nesse|no|do|um|o)\s+jogo\b/gi,
 ];
+
+export function getEliminatedWord(gender?: ResidentGender): 'eliminada' | 'eliminado' {
+  return gender === 'f' ? 'eliminada' : 'eliminado';
+}
+
+export function getLockedWord(gender?: ResidentGender): 'trancada' | 'trancado' {
+  return gender === 'f' ? 'trancada' : 'trancado';
+}
+
+export function getPairKey(idA: string, idB: string): string {
+  return idA < idB ? `${idA}::${idB}` : `${idB}::${idA}`;
+}
+
+export function computeDayStartAffinities(
+  residents: ResidentState[],
+): Record<string, number> {
+  const active = getActiveResidents(residents);
+  const map: Record<string, number> = {};
+  for (const r of active) {
+    map[r.id] = getAverageReceivedAffinity(r.id, active);
+  }
+  return map;
+}
 
 export function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value));
@@ -130,6 +155,11 @@ export function createInitialHouseState(): HouseState {
     activeAnnouncement: null,
     lastManualEventTurn: 0,
     usedClueIds: [],
+    pairConflictStreaks: {},
+    prioritySpotlightIds: [],
+    prioritySpotlightTurn: null,
+    dayStartAffinities: computeDayStartAffinities(residents),
+    championId: null,
     residents,
     feed: initialFeed,
     apiCallCount: 0,
@@ -194,12 +224,21 @@ export function buildResidentPerceptionSummary(
   house: Pick<
     HouseState,
     'day' | 'phase' | 'foodStock' | 'powerOutageTurns' | 'activeAnnouncement'
-  >,
+  > & { pairConflictStreaks?: Record<string, number> },
 ) {
   const activeResidents = getActiveResidents(allResidents);
   const eliminatedNames = allResidents
     .filter((r) => r.eliminated)
     .map((r) => r.nickname);
+
+  const streaks = house.pairConflictStreaks ?? {};
+  const saturatedConflicts = activeResidents
+    .filter((other) => other.id !== resident.id)
+    .filter((other) => (streaks[getPairKey(resident.id, other.id)] ?? 0) >= 2)
+    .map(
+      (other) =>
+        `Conflito com ${other.nickname} já discutido por 2+ momentos seguidos — assunto saturado: mude de tática, resolva ou mude de alvo.`,
+    );
 
   const nearby = getPerceivedNeighbors(resident, activeResidents).map((other) => ({
     id: other.id,
@@ -226,6 +265,7 @@ export function buildResidentPerceptionSummary(
   const turnsInSameRoom = resident.turnsInSameRoom ?? 0;
   const isLocked =
     Boolean(resident.lockedRoomId) && (resident.lockedTurnsRemaining ?? 0) > 0;
+  const lockedWord = getLockedWord(resident.gender);
 
   return {
     id: resident.id,
@@ -240,7 +280,7 @@ export function buildResidentPerceptionSummary(
       comodo_atual: ROOMS[resident.roomId].name,
       turnos_seguidos_no_mesmo_comodo: turnsInSameRoom,
       trancado_no_comodo: isLocked
-        ? `Você está trancado em ${ROOMS[resident.lockedRoomId!].name} por mais ${resident.lockedTurnsRemaining} momento(s) — NÃO pode sair daqui agora; converse ou confronte quem está com você.`
+        ? `Você está ${lockedWord} em ${ROOMS[resident.lockedRoomId!].name} por mais ${resident.lockedTurnsRemaining} momento(s) — NÃO pode sair daqui agora; converse ou confronte quem está com você.`
         : null,
       incentivo_circulacao:
         !isLocked && turnsInSameRoom >= 2
@@ -254,6 +294,7 @@ export function buildResidentPerceptionSummary(
       },
       afinidades: resident.affinities,
       falas_ja_ditas_proibido_repetir: recentSpeeches,
+      conflitos_saturados_mude_assunto: saturatedConflicts,
       memoria_recente: resident.shortMemory.slice(-MAX_SHORT_MEMORY),
       memoria_longa: resident.longMemory,
       pessoas_visiveis_ou_audiveis: nearby,
@@ -439,7 +480,19 @@ export function generateOfflineDecisions(
 
     const seed = house.turn * 31 + idx * 17;
     const neighbors = getPerceivedNeighbors(r, activeResidents);
-    const closestNeighbor = neighbors[seed % Math.max(1, neighbors.length)] ?? null;
+    const streaks = house.pairConflictStreaks ?? {};
+    // Conflict Cooldown: prefer non-saturated neighbors so pairs don't loop the same argument endlessly
+    const nonSaturatedNeighbors = neighbors.filter(
+      (n) => (streaks[getPairKey(r.id, n.id)] ?? 0) < 2,
+    );
+    const neighborPool =
+      nonSaturatedNeighbors.length > 0 ? nonSaturatedNeighbors : neighbors;
+    const closestNeighbor =
+      neighborPool[seed % Math.max(1, neighborPool.length)] ?? null;
+    const isNeighborSaturated = Boolean(
+      closestNeighbor &&
+        (streaks[getPairKey(r.id, closestNeighbor.id)] ?? 0) >= 2,
+    );
 
     // 0. Locked duo in a room — MUST stay in lockedRoomId and confront/talk with room partner
     if (r.lockedTurnsRemaining > 0 && r.lockedRoomId) {
@@ -448,6 +501,7 @@ export function generateOfflineDecisions(
       );
       const aff = partner ? r.affinities[partner.id] ?? 0 : 0;
       const lockedRoomLabel = ROOMS[r.lockedRoomId].name;
+      const lockedWord = getLockedWord(r.gender);
       decisions.push({
         id: r.id,
         acao: aff < 0 ? 'falar' : 'sussurrar',
@@ -456,14 +510,14 @@ export function generateOfflineDecisions(
           ? aff < 0
             ? `Já que trancaram a gente em ${lockedRoomLabel}, ${partner.nickname}, bora acertar as contas na cara agora!`
             : `Aproveitando que ninguém escuta aqui em ${lockedRoomLabel}, ${partner.nickname}, a gente precisa combinar o próximo passo.`
-          : `Ficar trancado aqui em ${lockedRoomLabel} está me deixando no limite!`,
+          : `Ficar ${lockedWord} aqui em ${lockedRoomLabel} está me deixando no limite!`,
         pensamento_interno: partner
-          ? `Estar trancado com ${partner.nickname} aqui dentro vai definir de que lado cada um está.`
+          ? `Estar ${lockedWord} com ${partner.nickname} aqui dentro vai definir de que lado cada um está.`
           : 'Quem fechou essa porta quer ver a gente perder a paciência.',
         alvo_id: partner?.id ?? null,
         delta_afinidade: partner ? (aff < 0 ? -6 : 6) : 0,
         resumo_memoria: partner
-          ? `Ficou trancado com ${partner.nickname} em ${lockedRoomLabel}.`
+          ? `Ficou ${lockedWord} com ${partner.nickname} em ${lockedRoomLabel}.`
           : r.longMemory,
       });
       continue;
@@ -779,15 +833,28 @@ export function generateOfflineDecisions(
       const recentSet = new Set(
         (r.recentSpeeches ?? []).map((s) => s.trim().toLowerCase()),
       );
-      const freshPool = pool.filter(
+      // Break saturated conflict loops (e.g. Carla -> Tico suitcase) by filtering out negative repeat lines
+      const cooledPool = isNeighborSaturated
+        ? pool.filter(
+            (item) => item.delta >= 0 && !/mala|z[íi]per/i.test(item.speech),
+          )
+        : pool;
+      const candidatePool = cooledPool.length > 0 ? cooledPool : pool;
+      const freshPool = candidatePool.filter(
         (item) => !recentSet.has(item.speech.trim().toLowerCase()),
       );
-      const activePool = freshPool.length > 0 ? freshPool : pool;
+      const activePool = freshPool.length > 0 ? freshPool : candidatePool;
       const chosen = activePool.length > 0 ? activePool[seed % activePool.length] : null;
       const shouldWhisper = Boolean(
         chosen?.whisper || ((r.id === 'rafa' || isPrivate) && currentAff >= 10),
       );
-      const delta = chosen ? chosen.delta : currentAff < -5 ? -4 : 5;
+      const delta = chosen
+        ? isNeighborSaturated && chosen.delta < 0
+          ? 2
+          : chosen.delta
+        : currentAff < -5 && !isNeighborSaturated
+          ? -4
+          : 5;
 
       decisions.push({
         id: r.id,
@@ -1170,6 +1237,31 @@ export function applyTurnDecisions(
     MAX_FEED_ENTRIES,
   );
 
+  // Update consecutive pair conflict streaks for Conflict Cooldown
+  const conflictPairsThisTurn = new Set<string>();
+  for (const d of decisions) {
+    if (d.alvo_id && d.delta_afinidade < 0) {
+      conflictPairsThisTurn.add(getPairKey(d.id, d.alvo_id));
+    }
+  }
+  const prevStreaks = prevState.pairConflictStreaks ?? {};
+  const nextConflictStreaks: Record<string, number> = {};
+  for (const pairKey of conflictPairsThisTurn) {
+    nextConflictStreaks[pairKey] = (prevStreaks[pairKey] ?? 0) + 1;
+  }
+
+  const nextDayStartAffinities =
+    day > prevState.day
+      ? computeDayStartAffinities(residentsWithPerception)
+      : prevState.dayStartAffinities &&
+          Object.keys(prevState.dayStartAffinities).length > 0
+        ? prevState.dayStartAffinities
+        : computeDayStartAffinities(prevState.residents);
+
+  const keepPrioritySpotlight =
+    prevState.prioritySpotlightTurn !== null &&
+    nextTurn <= prevState.prioritySpotlightTurn;
+
   let nextState: HouseState = {
     ...prevState,
     turn: nextTurn,
@@ -1177,6 +1269,14 @@ export function applyTurnDecisions(
     phase,
     foodStock,
     powerOutageTurns,
+    pairConflictStreaks: nextConflictStreaks,
+    prioritySpotlightIds: keepPrioritySpotlight
+      ? prevState.prioritySpotlightIds ?? []
+      : [],
+    prioritySpotlightTurn: keepPrioritySpotlight
+      ? prevState.prioritySpotlightTurn
+      : null,
+    dayStartAffinities: nextDayStartAffinities,
     residents: residentsWithPerception,
     feed: nextFeed,
     apiCallCount: prevState.apiCallCount + apiCallsDelta,
@@ -1688,10 +1788,16 @@ export function applyLeakToSpeaker(
     eventText: broadcastLine,
   };
 
+  const priorityIds = [mentionedTarget?.id, author?.id].filter(
+    (id): id is string => Boolean(id),
+  );
+
   return {
     ...prevState,
     activeAnnouncement: event,
     lastManualEventTurn: prevState.turn,
+    prioritySpotlightIds: priorityIds,
+    prioritySpotlightTurn: prevState.turn + 1,
     residents,
     feed: [feedEntry, ...prevState.feed].slice(0, MAX_FEED_ENTRIES),
   };
@@ -1867,6 +1973,8 @@ export function applyElimination(
 
   const { clockLabel } = getPhaseFromTurn(prevState.turn);
   const votesCount = voteResult.tally[target.id] ?? 0;
+  const prevActiveCount = getActiveResidents(prevState.residents).length;
+  const elimWord = getEliminatedWord(target.gender);
 
   const nextResidents = prevState.residents.map((r) => {
     if (r.id === target.id) {
@@ -1874,6 +1982,7 @@ export function applyElimination(
         ...r,
         eliminated: true,
         eliminatedTurn: prevState.turn,
+        eliminatedOrder: prevActiveCount,
         occupyingBedId: null,
         lockedRoomId: null,
         lockedTurnsRemaining: 0,
@@ -1894,12 +2003,14 @@ export function applyElimination(
       mood: clamp(r.mood - 5, 0, 100),
       shortMemory: appendShortMemory(
         r.shortMemory,
-        `[Eliminação] ${target.nickname} foi eliminado(a) com ${votesCount} voto(s). Restam ${remainingCount} moradores na casa.`,
+        `[Eliminação] ${target.nickname} foi ${elimWord} com ${votesCount} ${
+          votesCount === 1 ? 'voto' : 'votos'
+        }. Restam ${remainingCount} moradores na casa.`,
       ),
     };
   });
 
-  const eventText = `${target.nickname} foi eliminado(a) com ${votesCount} ${
+  const eventText = `${target.nickname} foi ${elimWord} com ${votesCount} ${
     votesCount === 1 ? 'voto' : 'votos'
   } · Restam ${remainingCount} na casa.`;
 
@@ -1927,11 +2038,11 @@ export function applyElimination(
     remainingCount,
   };
 
+  // Note: apiCallCount for /api/simulate/vote is incremented once when the HTTP call succeeds.
   return {
     ...prevState,
     activeAnnouncement: event,
     lastManualEventTurn: prevState.turn,
-    apiCallCount: prevState.apiCallCount + voteResult.apiCalls,
     residents: residentsWithMemory,
     feed: [feedEntry, ...prevState.feed].slice(0, MAX_FEED_ENTRIES),
   };
@@ -2053,6 +2164,7 @@ export function applyLockDuoInRoom(
     if (r.id === resA.id || r.id === resB.id) {
       const partner = r.id === resA.id ? resB : resA;
       const dest = r.id === resA.id ? tileA : tileB;
+      const lockedWord = getLockedWord(r.gender);
       return {
         ...r,
         position: { ...dest },
@@ -2064,7 +2176,7 @@ export function applyLockDuoInRoom(
         mood: clamp(r.mood - 5, 0, 100),
         shortMemory: appendShortMemory(
           r.shortMemory,
-          `[Alto-Falante] Você foi trancado(a) com ${partner.nickname} em ${roomName} por 2 momentos!`,
+          `[Alto-Falante] Você foi ${lockedWord} com ${partner.nickname} em ${roomName} por 2 momentos!`,
         ),
       };
     }
@@ -2092,6 +2204,8 @@ export function applyLockDuoInRoom(
     ...prevState,
     activeAnnouncement: event,
     lastManualEventTurn: prevState.turn,
+    prioritySpotlightIds: [resA.id, resB.id],
+    prioritySpotlightTurn: prevState.turn + 1,
     residents,
     feed: [feedEntry, ...prevState.feed].slice(0, MAX_FEED_ENTRIES),
   };
@@ -2235,4 +2349,195 @@ export function computeHouseThermometer(
   }
 
   return { mostLoved, houseTarget, topDuo };
+}
+
+/**
+ * Generates an automatic zero-API "Edição do Dia" (Netflix / BBB style) recap
+ * summarizing the episode title, Top 3 memorable scenes, and Thermometer shifts.
+ */
+export function buildDayRecap(
+  day: number,
+  house: HouseState,
+  baselineAffinities?: Record<string, number>,
+): DayRecapSummary {
+  const dayEntries = house.feed.filter((e) => e.day === day);
+  const pool = dayEntries.length > 0 ? dayEntries : house.feed.slice(0, 24);
+
+  const elimEntry = pool.find((e) => e.kind === 'elimination');
+  const leakEntry = pool.find((e) => e.kind === 'leak');
+  const directorEntry = pool.find((e) => e.kind === 'director');
+
+  const negEntries = pool
+    .filter((e) => e.kind === 'resident' && (e.deltaAffinity ?? 0) < 0)
+    .sort((a, b) => (a.deltaAffinity ?? 0) - (b.deltaAffinity ?? 0));
+  const strongestNeg = negEntries[0] ?? null;
+
+  const whisperEntry =
+    pool.find(
+      (e) =>
+        e.kind === 'resident' &&
+        e.action === 'sussurrar' &&
+        Boolean(e.speech && e.speech.trim().length > 0),
+    ) ?? null;
+
+  const shortClean = (name?: string | null) =>
+    (name ?? '').replace(/^(Dona|Seu)\s+/i, '').split(/\s+/)[0] || 'Morador';
+
+  // Episode title from the day's biggest dramatic event
+  let episodeTitle = `Dia ${day}: Alianças e Suspeitas`;
+  if (elimEntry) {
+    episodeTitle = `Dia ${day}: A Saída de ${shortClean(elimEntry.residentName)}`;
+  } else if (leakEntry) {
+    episodeTitle = leakEntry.leakAnonymous
+      ? `Dia ${day}: Vazamento Anônimo no Alto-Falante`
+      : `Dia ${day}: O Vazamento de ${shortClean(leakEntry.leakSourceName)}`;
+  } else if (directorEntry?.eventText) {
+    const headline = directorEntry.eventText.split('—')[0]?.trim();
+    episodeTitle = `Dia ${day}: ${headline || 'Reviravolta na Casa'}`;
+  } else if (strongestNeg && strongestNeg.targetName) {
+    episodeTitle = `Dia ${day}: Atrito entre ${shortClean(strongestNeg.residentName)} e ${shortClean(strongestNeg.targetName)}`;
+  } else if (whisperEntry) {
+    episodeTitle = `Dia ${day}: Pactos de Bastidores`;
+  }
+
+  // Top 3 Cenas Marcantes (deduplicated)
+  const topScenes: DayRecapScene[] = [];
+  const usedIds = new Set<string>();
+  const pushScene = (entry: FeedEntry | null | undefined, scene: DayRecapScene) => {
+    if (!entry || usedIds.has(entry.id) || topScenes.length >= 3) return;
+    usedIds.add(entry.id);
+    topScenes.push(scene);
+  };
+
+  if (elimEntry) {
+    pushScene(elimEntry, {
+      id: elimEntry.id,
+      tag: 'Eliminação',
+      tone: 'elimination',
+      title: elimEntry.eventText ?? `${shortClean(elimEntry.residentName)} deixou a casa`,
+      summary: elimEntry.speech
+        ? `“${elimEntry.speech}”`
+        : 'Votação secreta mudou os rumos da temporada.',
+      turn: elimEntry.turn,
+    });
+  }
+
+  if (leakEntry) {
+    pushScene(leakEntry, {
+      id: leakEntry.id,
+      tag: 'Vazamento',
+      tone: 'tension',
+      title: leakEntry.leakAnonymous
+        ? 'Fala anônima exposta na Sala do Aviso'
+        : `Fala de ${shortClean(leakEntry.leakSourceName)} vazada no alto-falante`,
+      summary: leakEntry.speech ? `“${leakEntry.speech}”` : leakEntry.eventText ?? '',
+      turn: leakEntry.turn,
+    });
+  }
+
+  if (strongestNeg) {
+    pushScene(strongestNeg, {
+      id: strongestNeg.id,
+      tag: `Tensão ${strongestNeg.deltaAffinity}`,
+      tone: 'tension',
+      title: `${shortClean(strongestNeg.residentName)} × ${shortClean(strongestNeg.targetName)} (${ROOMS[strongestNeg.roomId].shortName})`,
+      summary: strongestNeg.speech
+        ? `“${strongestNeg.speech}”`
+        : 'Clima fechou entre os moradores durante o dia.',
+      turn: strongestNeg.turn,
+    });
+  }
+
+  if (whisperEntry) {
+    pushScene(whisperEntry, {
+      id: whisperEntry.id,
+      tag: 'Segredo',
+      tone: 'secret',
+      title: whisperEntry.targetName
+        ? `${shortClean(whisperEntry.residentName)} sussurrou para ${shortClean(whisperEntry.targetName)}`
+        : `Sussurro em ${ROOMS[whisperEntry.roomId].shortName}`,
+      summary: `“${whisperEntry.speech}”`,
+      turn: whisperEntry.turn,
+    });
+  }
+
+  if (directorEntry) {
+    const [head, ...rest] = (directorEntry.eventText ?? '').split('—');
+    pushScene(directorEntry, {
+      id: directorEntry.id,
+      tag: 'Alto-Falante',
+      tone: 'event',
+      title: head?.trim() || 'Evento da Casa',
+      summary: rest.join('—').trim() || directorEntry.eventText || '',
+      turn: directorEntry.turn,
+    });
+  }
+
+  // Fill remaining slots with best spoken dialogues of the day if < 3
+  if (topScenes.length < 3) {
+    const spoken = pool
+      .filter(
+        (e) =>
+          e.kind === 'resident' &&
+          !usedIds.has(e.id) &&
+          Boolean(e.speech && e.speech.trim().length > 0),
+      )
+      .sort(
+        (a, b) =>
+          Math.abs(b.deltaAffinity ?? 0) - Math.abs(a.deltaAffinity ?? 0),
+      );
+    for (const s of spoken) {
+      if (topScenes.length >= 3) break;
+      const d = s.deltaAffinity ?? 0;
+      pushScene(s, {
+        id: s.id,
+        tag: d < 0 ? `Atrito ${d}` : d > 0 ? `Aliança +${d}` : 'Cena',
+        tone: d < 0 ? 'tension' : s.action === 'sussurrar' ? 'secret' : 'event',
+        title: s.targetName
+          ? `${shortClean(s.residentName)} com ${shortClean(s.targetName)}`
+          : `${shortClean(s.residentName)} em ${ROOMS[s.roomId].shortName}`,
+        summary: `“${s.speech}”`,
+        turn: s.turn,
+      });
+    }
+  }
+
+  // Thermometer variation (who rose most & dropped most)
+  const active = getActiveResidents(house.residents);
+  const startMap = baselineAffinities ?? house.dayStartAffinities ?? {};
+  const shifts = active.map((r) => {
+    const current = getAverageReceivedAffinity(r.id, active);
+    const prev = typeof startMap[r.id] === 'number' ? startMap[r.id] : current;
+    const delta = Math.round((current - prev) * 10) / 10;
+    return { resident: r, delta, current };
+  });
+
+  const sortedUp = [...shifts].sort(
+    (a, b) => b.delta - a.delta || b.current - a.current,
+  );
+  const sortedDown = [...shifts].sort(
+    (a, b) => a.delta - b.delta || a.current - b.current,
+  );
+
+  const biggestRiser = sortedUp[0] ?? null;
+  const biggestFaller =
+    sortedDown.find((s) => s.resident.id !== biggestRiser?.resident.id) ??
+    sortedDown[0] ??
+    null;
+
+  const eliminationsToday = house.residents.filter(
+    (r) =>
+      r.eliminated &&
+      r.eliminatedTurn !== null &&
+      getPhaseFromTurn(r.eliminatedTurn).day === day,
+  );
+
+  return {
+    day,
+    episodeTitle,
+    topScenes,
+    biggestRiser,
+    biggestFaller,
+    eliminationsToday,
+  };
 }

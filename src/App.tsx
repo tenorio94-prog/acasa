@@ -7,6 +7,8 @@ import {
   type CSSProperties,
 } from 'react';
 import { ConfessionalModal } from './components/ConfessionalModal';
+import { DayRecapModal } from './components/DayRecapModal';
+import { GrandFinaleModal } from './components/GrandFinaleModal';
 import { House3D, type CameraPreset } from './components/House3D';
 import { BroadcastBottomDock, HUD, type SidebarTab } from './components/HUD';
 import { ResidentEditorModal } from './components/ResidentEditorModal';
@@ -16,7 +18,7 @@ import {
   requestConfessionalResponse,
   requestVoteSession,
 } from './simulation/apiClient';
-import { buildTurnBeats } from './simulation/broadcast';
+import { buildTurnBeats, findHottestBeatIndex } from './simulation/broadcast';
 import {
   applyBanquetForOne,
   applyConfessionalEntry,
@@ -26,6 +28,7 @@ import {
   applyLeakToSpeaker,
   applyLockDuoInRoom,
   applyTurnDecisions,
+  buildDayRecap,
   createInitialHouseState,
   generateOfflineDecisions,
   generateOfflineVoteSession,
@@ -37,6 +40,7 @@ import {
   saveHouseState,
 } from './simulation/storage';
 import type {
+  DayRecapSummary,
   DirectorEvent,
   FeedEntry,
   GeminiModelId,
@@ -46,6 +50,7 @@ import type {
   VoteSessionResult,
 } from './simulation/types';
 import { soundFX } from './utils/soundEffects';
+import { speakLine, stopSpeaking } from './utils/voiceNarrator';
 
 export default function App() {
   const [house, setHouse] = useState<HouseState>(() => loadHouseState());
@@ -75,6 +80,12 @@ export default function App() {
   const [voteError, setVoteError] = useState<string | null>(null);
   const [voteResult, setVoteResult] = useState<VoteSessionResult | null>(null);
   const [isMuted, setIsMuted] = useState(false);
+  const [voiceEnabled, setVoiceEnabled] = useState(false);
+  const [dayRecapModal, setDayRecapModal] = useState<{
+    recap: DayRecapSummary;
+    isEndOfDay: boolean;
+  } | null>(null);
+  const [finaleModalOpen, setFinaleModalOpen] = useState(false);
   const [turnError, setTurnError] = useState<string | null>(null);
 
   const houseRef = useRef(house);
@@ -82,10 +93,17 @@ export default function App() {
   const sidebarOpenRef = useRef(sidebarOpen);
   sidebarOpenRef.current = sidebarOpen;
   const runningRef = useRef(false);
+  const voteRunningRef = useRef(false);
   const lastAudioBeatRef = useRef<string>('');
+  const lastSpokenBeatRef = useRef<string>('');
   const wasDirectorTvBeforeConfessionalRef = useRef(true);
   const lastAnnouncementIdRef = useRef<string | null>(
     house.activeAnnouncement?.id ?? null,
+  );
+
+  const activeResidents = useMemo(
+    () => getActiveResidents(house.residents),
+    [house.residents],
   );
 
   // Unlock Web Audio context cleanly on first user interaction
@@ -102,15 +120,41 @@ export default function App() {
     soundFX.setMuted(isMuted);
   }, [isMuted]);
 
+  // Stop Web Speech synthesis cleanly on unmount
+  useEffect(() => {
+    return () => {
+      stopSpeaking();
+    };
+  }, []);
+
   // Automatic localStorage persistence
   useEffect(() => {
     saveHouseState(house);
   }, [house]);
 
-  // Build prioritized scene beats for the current turn (1 to 5 scenes)
+  // Open Grand Finale modal automatically whenever exactly 2 active residents remain without a champion yet
+  useEffect(() => {
+    if (activeResidents.length === 2 && !house.championId) {
+      setIsPlaying(false);
+      setFinaleModalOpen(true);
+    }
+  }, [activeResidents.length, house.championId]);
+
+  // Build prioritized scene beats for the current turn (1 to 5 scenes), honoring Leak/Lock priority spotlights
+  const prioritySpotlightForTurn =
+    house.prioritySpotlightTurn === house.turn
+      ? house.prioritySpotlightIds
+      : undefined;
+
   const beats = useMemo(
-    () => buildTurnBeats(house.turn, house.feed, house.residents),
-    [house.turn, house.feed, house.residents],
+    () =>
+      buildTurnBeats(
+        house.turn,
+        house.feed,
+        house.residents,
+        prioritySpotlightForTurn,
+      ),
+    [house.turn, house.feed, house.residents, prioritySpotlightForTurn],
   );
 
   // Reset beat index to scene 1 whenever a new turn or Director announcement arrives
@@ -118,6 +162,8 @@ export default function App() {
   useEffect(() => {
     setActiveBeatIndex(0);
     setBeatPaused(false);
+    stopSpeaking();
+    lastSpokenBeatRef.current = '';
   }, [beatSignature]);
 
   // Clamp beat index defensively
@@ -149,6 +195,27 @@ export default function App() {
     }
   }, [directorTvMode, activeBeat]);
 
+  // Optional PT-BR Voice Narration for active Director TV scene
+  useEffect(() => {
+    if (!voiceEnabled || !directorTvMode || !activeBeat) {
+      stopSpeaking();
+      lastSpokenBeatRef.current = '';
+      return;
+    }
+    if (lastSpokenBeatRef.current === activeBeat.id) return;
+    lastSpokenBeatRef.current = activeBeat.id;
+
+    const speakerResident = activeBeat.primaryResidentId
+      ? houseRef.current.residents.find((r) => r.id === activeBeat.primaryResidentId)
+      : null;
+
+    speakLine(
+      activeBeat.speech,
+      activeBeat.primaryResidentId,
+      speakerResident?.gender,
+    );
+  }, [voiceEnabled, directorTvMode, activeBeat]);
+
   // Clear unread badge whenever sidebar opens
   useEffect(() => {
     if (sidebarOpen) {
@@ -177,9 +244,11 @@ export default function App() {
   );
 
   const startVoteSession = useCallback(async (snapshot?: HouseState) => {
+    if (voteRunningRef.current) return;
     const targetHouse = snapshot ?? houseRef.current;
     if (getActiveResidents(targetHouse.residents).length < 2) return;
 
+    voteRunningRef.current = true;
     soundFX.unlock();
     soundFX.playSpeakerChime();
     setIsPlaying(false);
@@ -204,9 +273,21 @@ export default function App() {
           : 'Erro ao apurar os votos com o Gemini.';
       setVoteError(msg);
     } finally {
+      voteRunningRef.current = false;
       setVoteLoading(false);
     }
   }, []);
+
+  const triggerEndOfDayRecapIfNeeded = useCallback(
+    (prev: HouseState, next: HouseState) => {
+      if (next.day > prev.day) {
+        const recap = buildDayRecap(prev.day, next, prev.dayStartAffinities);
+        setIsPlaying(false);
+        setDayRecapModal({ recap, isEndOfDay: true });
+      }
+    },
+    [],
+  );
 
   const runNextTurn = useCallback(async () => {
     if (runningRef.current) return;
@@ -221,6 +302,7 @@ export default function App() {
       const next = applyTurnDecisions(current, decisions, apiCalls);
       setHouse(next);
       countRelevantNewEntries(prevLen, next);
+      triggerEndOfDayRecapIfNeeded(current, next);
 
       // Automatically open Secret Voting Ceremony when T10 trust meeting triggers
       if (
@@ -241,7 +323,7 @@ export default function App() {
       runningRef.current = false;
       setIsRunningTurn(false);
     }
-  }, [countRelevantNewEntries, startVoteSession]);
+  }, [countRelevantNewEntries, startVoteSession, triggerEndOfDayRecapIfNeeded]);
 
   const handleFallbackTurn = useCallback(() => {
     setTurnError(null);
@@ -251,6 +333,7 @@ export default function App() {
     const next = applyTurnDecisions(prev, offlineDecisions, 0);
     setHouse(next);
     countRelevantNewEntries(prevLen, next);
+    triggerEndOfDayRecapIfNeeded(prev, next);
     if (
       next.turn === 10 &&
       next.activeAnnouncement?.type === 'votacao' &&
@@ -258,7 +341,7 @@ export default function App() {
     ) {
       void startVoteSession(next);
     }
-  }, [countRelevantNewEntries, startVoteSession]);
+  }, [countRelevantNewEntries, startVoteSession, triggerEndOfDayRecapIfNeeded]);
 
   // Sequential Scene Beat Playback (~3.5s per scene in 1x, ~2.0s in 2x)
   useEffect(() => {
@@ -388,13 +471,34 @@ export default function App() {
 
   const handleConfirmElimination = useCallback((result: VoteSessionResult) => {
     soundFX.playSpeakerChime();
-    setHouse((prev) => applyElimination(prev, result));
+    setHouse((prev) => {
+      const next = applyElimination(prev, result);
+      if (getActiveResidents(next.residents).length === 2) {
+        setFinaleModalOpen(true);
+      }
+      return next;
+    });
     setVoteModalOpen(false);
     setVoteResult(null);
     setVoteError(null);
     setDirectorTvMode(true);
     setActiveTab('feed');
     setSidebarOpen(true);
+  }, []);
+
+  const handleOpenManualDayRecap = useCallback(() => {
+    const current = houseRef.current;
+    const recap = buildDayRecap(current.day, current, current.dayStartAffinities);
+    setDayRecapModal({ recap, isEndOfDay: false });
+  }, []);
+
+  const handleCrownChampion = useCallback((residentId: string) => {
+    soundFX.unlock();
+    soundFX.playSpeakerChime();
+    setHouse((prev) => ({
+      ...prev,
+      championId: residentId,
+    }));
   }, []);
 
   const handleFallbackOfflineVote = useCallback(() => {
@@ -477,10 +581,13 @@ export default function App() {
   const handleResetHouse = useCallback(() => {
     setIsPlaying(false);
     setTurnError(null);
+    stopSpeaking();
     const fresh = createInitialHouseState();
     setHouse(fresh);
     setSelectedResidentId(null);
     setConfessionalResidentId(null);
+    setDayRecapModal(null);
+    setFinaleModalOpen(false);
     setUnreadCount(0);
     setCameraPreset('overview');
     setCameraPresetVersion((v) => v + 1);
@@ -549,6 +656,7 @@ export default function App() {
         unreadCount={unreadCount}
         turnError={turnError}
         isMuted={isMuted}
+        voiceEnabled={voiceEnabled}
         onTogglePlay={() => setIsPlaying((p) => !p)}
         onNextTurn={() => void runNextTurn()}
         onFallbackTurn={handleFallbackTurn}
@@ -567,6 +675,12 @@ export default function App() {
           soundFX.unlock();
           setIsMuted((m) => !m);
         }}
+        onToggleVoice={() => {
+          setVoiceEnabled((prev) => {
+            if (prev) stopSpeaking();
+            return !prev;
+          });
+        }}
         onOpenEditor={(id) => {
           setEditorResidentId(id ?? selectedResidentId ?? 'carla');
           setEditorOpen(true);
@@ -584,6 +698,7 @@ export default function App() {
         onBanquetForOne={handleBanquetForOne}
         onLockDuo={handleLockDuo}
         onDropSecretClue={handleDropSecretClue}
+        onOpenDayRecap={handleOpenManualDayRecap}
         onExportSave={handleExportSave}
         onImportSave={handleImportSave}
         onResetHouse={handleResetHouse}
@@ -611,22 +726,31 @@ export default function App() {
           onSelectCameraPreset={handleSelectCameraPreset}
           onToggleBubbles={() => setShowBubbles((b) => !b)}
           onSelectBeat={(idx) => {
+            stopSpeaking();
             setBeatPaused(true);
             setActiveBeatIndex(idx);
           }}
           onPrevBeat={() => {
+            stopSpeaking();
             setBeatPaused(true);
             setActiveBeatIndex((i) =>
               i > 0 ? i - 1 : Math.max(0, beats.length - 1),
             );
           }}
           onNextBeat={() => {
+            stopSpeaking();
             setBeatPaused(true);
             setActiveBeatIndex((i) =>
               beats.length > 0 ? (i + 1) % beats.length : 0,
             );
           }}
           onToggleBeatPause={() => setBeatPaused((p) => !p)}
+          onJumpToDrama={() => {
+            stopSpeaking();
+            setDirectorTvMode(true);
+            setBeatPaused(true);
+            setActiveBeatIndex(findHottestBeatIndex(beats));
+          }}
           onSelectResident={handleSelectResident}
         />
       </div>
@@ -660,6 +784,24 @@ export default function App() {
         onRetryVote={() => void startVoteSession()}
         onFallbackOfflineVote={handleFallbackOfflineVote}
         onConfirmElimination={handleConfirmElimination}
+      />
+
+      <DayRecapModal
+        recap={dayRecapModal?.recap ?? null}
+        isEndOfDay={dayRecapModal?.isEndOfDay ?? false}
+        onClose={() => setDayRecapModal(null)}
+      />
+
+      <GrandFinaleModal
+        isOpen={finaleModalOpen && activeResidents.length === 2}
+        finalists={activeResidents}
+        allResidents={house.residents}
+        championId={house.championId}
+        day={house.day}
+        turn={house.turn}
+        onCrownChampion={handleCrownChampion}
+        onNewSeason={handleResetHouse}
+        onClose={() => setFinaleModalOpen(false)}
       />
     </div>
   );

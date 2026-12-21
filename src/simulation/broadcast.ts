@@ -68,11 +68,13 @@ export function buildTurnBeats(
   turn: number,
   feed: FeedEntry[],
   residents: ResidentState[],
+  priorityResidentIds?: string[],
 ): SceneBeat[] {
   const turnEntries = feed.filter((entry) => entry.turn === turn);
   if (turnEntries.length === 0) return [];
 
   const residentMap = new Map(residents.map((r) => [r.id, r]));
+  const prioritySet = new Set(priorityResidentIds ?? []);
   const beats: SceneBeat[] = [];
   const consumedEntryIds = new Set<string>();
 
@@ -122,7 +124,7 @@ export function buildTurnBeats(
     }
   }
 
-  // 2. Score resident entries by dramatic weight
+  // 2. Score resident entries by dramatic weight (+ massive boost for Leak/Lock priority reactions)
   const residentEntries = turnEntries.filter(
     (e): e is FeedEntry & { residentId: string } =>
       e.kind === 'resident' && Boolean(e.residentId),
@@ -131,6 +133,8 @@ export function buildTurnBeats(
   const scoreEntry = (e: FeedEntry): number => {
     let score = 0;
     const absDelta = Math.abs(e.deltaAffinity ?? 0);
+    if (e.residentId && prioritySet.has(e.residentId)) score += 220;
+    if (e.targetId && prioritySet.has(e.targetId)) score += 90;
     if (e.action === 'sussurrar') score += 32;
     if (absDelta >= 4) score += 28 + absDelta * 2;
     else if (absDelta > 0) score += 14 + absDelta;
@@ -148,7 +152,14 @@ export function buildTurnBeats(
 
     // Skip silent walk/idle entries if we already have at least 2 lively beats
     const hasSpeech = Boolean(entry.speech && entry.speech.trim().length > 0);
-    if (!hasSpeech && entry.action === 'andar' && beats.length >= 2) continue;
+    if (
+      !hasSpeech &&
+      entry.action === 'andar' &&
+      beats.length >= 2 &&
+      !prioritySet.has(entry.residentId)
+    ) {
+      continue;
+    }
 
     consumedEntryIds.add(entry.id);
     const speaker = residentMap.get(entry.residentId);
@@ -183,7 +194,49 @@ export function buildTurnBeats(
     });
   }
 
+  // If priority residents exist and no same-turn Leak/Elimination occupies Scene 1, hoist their reaction to Scene 1!
+  if (prioritySet.size > 0 && beats.length > 1) {
+    const firstPriorityIdx = beats.findIndex(
+      (b) => b.primaryResidentId && prioritySet.has(b.primaryResidentId),
+    );
+    const firstIsCriticalAlert =
+      beats[0].speakerName === 'Vazamento' || beats[0].speakerName === 'Eliminação';
+    if (firstPriorityIdx > 0 && !firstIsCriticalAlert) {
+      const [priorityBeat] = beats.splice(firstPriorityIdx, 1);
+      beats.unshift(priorityBeat);
+    }
+  }
+
   return beats.slice(0, 5);
+}
+
+/**
+ * Finds the most dramatic beat index in the current turn for the "Drama" jump button.
+ */
+export function findHottestBeatIndex(beats: SceneBeat[]): number {
+  if (beats.length <= 1) return 0;
+  let bestIdx = 0;
+  let bestScore = -Infinity;
+
+  beats.forEach((beat, idx) => {
+    let score = 0;
+    if (beat.speakerName === 'Eliminação') score += 130;
+    else if (beat.speakerName === 'Vazamento') score += 115;
+    else if (beat.kind === 'whisper') score += 34;
+    else if (beat.kind === 'director') score += 42;
+    else if (beat.kind === 'house' && beat.turn > 1) score += 38;
+
+    const absDelta = Math.abs(beat.deltaAffinity);
+    score += absDelta * 6;
+    if (beat.deltaAffinity < 0) score += 26; // Favor confrontations ("barraco") over mild chatter or friendly whispers
+
+    if (score > bestScore) {
+      bestScore = score;
+      bestIdx = idx;
+    }
+  });
+
+  return bestIdx;
 }
 
 /**

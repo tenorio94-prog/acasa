@@ -230,7 +230,7 @@ export function VoteCeremonyModal({
                             {res.nickname}
                             {isOut && (
                               <span className="font-mono text-[11px] font-medium text-[#F43F5E] uppercase">
-                                Eliminado
+                                {res.gender === 'f' ? 'Eliminada' : 'Eliminado'}
                               </span>
                             )}
                           </span>

@@ -16,6 +16,7 @@ const CAST_SEEDS: CastSeed[] = [
     id: 'carla',
     name: 'Carla Mendes',
     nickname: 'Carla',
+    gender: 'f',
     age: 34,
     profession: 'Advogada Trabalhista',
     personality:
@@ -61,6 +62,7 @@ const CAST_SEEDS: CastSeed[] = [
     id: 'tico',
     name: 'Thiago Rocha',
     nickname: 'Tico',
+    gender: 'm',
     age: 26,
     profession: 'Barista e Músico',
     personality:
@@ -106,6 +108,7 @@ const CAST_SEEDS: CastSeed[] = [
     id: 'neide',
     name: 'Neide Ferraz',
     nickname: 'Dona Neide',
+    gender: 'f',
     age: 61,
     profession: 'Cozinheira Aposentada',
     personality:
@@ -151,6 +154,7 @@ const CAST_SEEDS: CastSeed[] = [
     id: 'bruno',
     name: 'Bruno Cavalcanti',
     nickname: 'Bruno',
+    gender: 'm',
     age: 31,
     profession: 'Personal Trainer',
     personality:
@@ -196,6 +200,7 @@ const CAST_SEEDS: CastSeed[] = [
     id: 'marina',
     name: 'Marina Sato',
     nickname: 'Marina',
+    gender: 'f',
     age: 24,
     profession: 'Designer Gráfica',
     personality:
@@ -241,6 +246,7 @@ const CAST_SEEDS: CastSeed[] = [
     id: 'rafa',
     name: 'Rafael Nunes',
     nickname: 'Rafa',
+    gender: 'm',
     age: 29,
     profession: 'Vendedor de Carros',
     personality:
@@ -286,6 +292,7 @@ const CAST_SEEDS: CastSeed[] = [
     id: 'julia',
     name: 'Júlia Peixoto',
     nickname: 'Júlia',
+    gender: 'f',
     age: 22,
     profession: 'Estudante de Medicina',
     personality:
@@ -331,6 +338,7 @@ const CAST_SEEDS: CastSeed[] = [
     id: 'arnaldo',
     name: 'Arnaldo Gomes',
     nickname: 'Seu Arnaldo',
+    gender: 'm',
     age: 54,
     profession: 'Contador',
     personality:
@@ -376,6 +384,7 @@ const CAST_SEEDS: CastSeed[] = [
     id: 'bia',
     name: 'Beatriz Alencar',
     nickname: 'Bia',
+    gender: 'f',
     age: 27,
     profession: 'Influenciadora de Moda',
     personality:
@@ -421,6 +430,7 @@ const CAST_SEEDS: CastSeed[] = [
     id: 'diego',
     name: 'Diego Lemos',
     nickname: 'Diego',
+    gender: 'm',
     age: 36,
     profession: 'Técnico de Eletrônica',
     personality:
@@ -497,6 +507,7 @@ export function createInitialResidents(): ResidentState[] {
       turnsInSameRoom: 0,
       eliminated: false,
       eliminatedTurn: null,
+      eliminatedOrder: null,
       lockedRoomId: null,
       lockedTurnsRemaining: 0,
     };

@@ -10,6 +10,7 @@ import {
   applyLeakToSpeaker,
   applyLockDuoInRoom,
   applyTurnDecisions,
+  buildDayRecap,
   buildResidentPerceptionSummary,
   canPerceive,
   computeHouseThermometer,
@@ -19,6 +20,9 @@ import {
   generateOfflineVoteSession,
   getActiveResidents,
   getAutomaticEpisodeEvent,
+  getEliminatedWord,
+  getLockedWord,
+  getPairKey,
   getPhaseFromTurn,
   resolveVoteSession,
   sanitizeInWorldText,
@@ -140,7 +144,7 @@ test('validation snaps invalid coordinates and strips meta-AI terms', () => {
         acao: 'andar',
         destino: { x: 0, z: 0 },
         fala: 'Como uma IA nessa simulação de prompt e algoritmo, vou andar.',
-        pensamento_interno: 'Neste turno do jogo e sistema vou pensar no código.',
+        pensamento_interno: 'Neste turno do sistema e código, esse jogo de bastidores está tenso.',
         alvo_id: 'bruno',
         delta_afinidade: 999,
         resumo_memoria: 'ok',
@@ -153,7 +157,11 @@ test('validation snaps invalid coordinates and strips meta-AI terms', () => {
   assert.equal(isWalkable(carla.destino.x, carla.destino.z), true);
   assert.equal(carla.delta_afinidade, 15);
   assert.equal(/simula[cç][aã]o|prompt|turno|algoritmo/i.test(carla.fala), false);
-  assert.equal(/sistema|c[óo]digo|jogo/i.test(carla.pensamento_interno), false);
+  assert.equal(/sistema|c[óo]digo/i.test(carla.pensamento_interno), false);
+  assert.ok(
+    carla.pensamento_interno.toLowerCase().includes('jogo de bastidores'),
+    'Natural PT-BR reality phrase "jogo de bastidores" must be preserved',
+  );
   assert.equal(sanitizeInWorldText('Neste turno da simulação').includes('turno'), false);
 });
 
@@ -440,3 +448,118 @@ test('applyBanquetForOne and applyDropSecretClue work as specified', () => {
   assert.notEqual(clue1.usedClueIds[0], clue2.usedClueIds[1]);
   assert.ok(HOUSE_SECRET_CLUES.length >= 6);
 });
+
+test('v5 gender agreement, eliminatedOrder, and no LIVE double-count on elimination', () => {
+  assert.equal(getEliminatedWord('f'), 'eliminada');
+  assert.equal(getEliminatedWord('m'), 'eliminado');
+  assert.equal(getLockedWord('f'), 'trancada');
+  assert.equal(getLockedWord('m'), 'trancado');
+
+  const house = createInitialHouseState();
+  house.apiCallCount = 5;
+
+  const carlaVote = resolveVoteSession(
+    house,
+    house.residents.map((r) => ({
+      voterId: r.id,
+      targetId: r.id === 'carla' ? 'rafa' : 'carla',
+      reason: 'Pressão demais.',
+    })),
+    'Boa sorte sem mim.',
+    1,
+  );
+  const afterCarla = applyElimination(house, carlaVote);
+  const elimCarla = afterCarla.residents.find((r) => r.id === 'carla')!;
+  assert.equal(elimCarla.eliminatedOrder, 10);
+  // apiCallCount must NOT be incremented again by applyElimination (requestVoteSession counts it once)
+  assert.equal(afterCarla.apiCallCount, 5);
+  assert.ok(afterCarla.feed[0].eventText?.includes('foi eliminada'));
+  assert.equal(afterCarla.feed[0].eventText?.includes('eliminado(a)'), false);
+
+  const rafaVote = resolveVoteSession(
+    afterCarla,
+    getActiveResidents(afterCarla.residents).map((r) => ({
+      voterId: r.id,
+      targetId: r.id === 'rafa' ? 'tico' : 'rafa',
+      reason: 'Muito estratégico.',
+    })),
+    'Valeu, galera.',
+    1,
+  );
+  const afterRafa = applyElimination(afterCarla, rafaVote);
+  const elimRafa = afterRafa.residents.find((r) => r.id === 'rafa')!;
+  assert.equal(elimRafa.eliminatedOrder, 9);
+  assert.ok(afterRafa.feed[0].eventText?.includes('foi eliminado'));
+});
+
+test('v5 Conflict Cooldown flags saturated pairs and breaks repetitive offline conflict loops', () => {
+  const house = createInitialHouseState();
+  const pairKey = getPairKey('carla', 'tico');
+  house.pairConflictStreaks = { [pairKey]: 2 };
+
+  const carla = house.residents.find((r) => r.id === 'carla')!;
+  const summary = buildResidentPerceptionSummary(carla, house.residents, house);
+  assert.ok(
+    summary.fatos_visiveis_ao_morador.conflitos_saturados_mude_assunto.some((s) =>
+      s.includes('Tico'),
+    ),
+  );
+
+  // Place Tico in the same room as Carla and verify offline generator avoids repeating negative conflict
+  const sameRoomHouse = {
+    ...house,
+    residents: house.residents.map((r) =>
+      r.id === 'tico' ? { ...r, roomId: carla.roomId, position: { x: carla.position.x + 1, z: carla.position.z } } : r,
+    ),
+  };
+  const decisions = generateOfflineDecisions(sameRoomHouse);
+  const carlaDecision = decisions.find((d) => d.id === 'carla')!;
+  if (carlaDecision.alvo_id === 'tico') {
+    assert.ok(
+      carlaDecision.delta_afinidade >= 0,
+      'Offline conflict cooldown should not repeat negative affinity hit on saturated pair',
+    );
+    assert.equal(carlaDecision.fala.toLowerCase().includes('mala'), false);
+  }
+});
+
+test('v5 leak and lock set prioritySpotlightIds for immediate next-turn reaction', () => {
+  const house = createInitialHouseState();
+  const rafa = house.residents.find((r) => r.id === 'rafa')!;
+  const secretEntry: FeedEntry = {
+    id: 'secret-prio',
+    turn: house.turn,
+    day: house.day,
+    phase: house.phase,
+    timestamp: '09:30',
+    kind: 'confessional',
+    residentId: 'rafa',
+    residentName: rafa.nickname,
+    residentColor: rafa.appearance.shirtColor,
+    roomId: 'sala_aviso',
+    speech: 'A Marina está armando voto.',
+  };
+
+  const afterLeak = applyLeakToSpeaker(house, secretEntry, false);
+  assert.equal(afterLeak.prioritySpotlightTurn, house.turn + 1);
+  assert.ok(afterLeak.prioritySpotlightIds.includes('rafa'));
+  assert.ok(afterLeak.prioritySpotlightIds.includes('marina'));
+
+  const afterLock = applyLockDuoInRoom(house, 'carla', 'tico', 'sala_aviso');
+  assert.equal(afterLock.prioritySpotlightTurn, house.turn + 1);
+  assert.deepEqual(afterLock.prioritySpotlightIds, ['carla', 'tico']);
+});
+
+test('v5 buildDayRecap produces Episode Title, top scenes, and thermometer deltas with 0 API calls', () => {
+  let state = createInitialHouseState();
+  for (let i = 0; i < 3; i += 1) {
+    state = applyTurnDecisions(state, generateOfflineDecisions(state));
+  }
+  const recap = buildDayRecap(1, state);
+  assert.equal(recap.day, 1);
+  assert.ok(recap.episodeTitle.length > 5);
+  assert.ok(recap.topScenes.length >= 1 && recap.topScenes.length <= 3);
+  assert.ok(Array.isArray(recap.eliminationsToday));
+  assert.ok(recap.biggestRiser !== null || recap.biggestFaller !== null);
+});
+

@@ -47,6 +47,17 @@
     -moz-osx-font-smoothing: grayscale;
   }
 
+  select {
+    appearance: none !important;
+    -webkit-appearance: none !important;
+    -moz-appearance: none !important;
+    background-image: none !important;
+  }
+
+  select::-ms-expand {
+    display: none;
+  }
+
   select option {
     background-color: #111113;
     color: #fafafa;
@@ -111,9 +122,25 @@
   animation: speakerWave 1.8s cubic-bezier(0.16, 1, 0.3, 1) infinite;
 }
 
+@keyframes confettiFall {
+  0% {
+    transform: translateY(-10px) rotate(0deg);
+    opacity: 0.95;
+  }
+  100% {
+    transform: translateY(460px) rotate(540deg);
+    opacity: 0;
+  }
+}
+
+.animate-confetti-fall {
+  animation: confettiFall 3.2s linear infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-float-delta,
   .animate-speaker-wave,
+  .animate-confetti-fall,
   .animate-pulse {
     animation: none !important;
   }

@@ -50,10 +50,13 @@ export interface ResidentAppearance {
   accessory: AccessoryType;
 }
 
+export type ResidentGender = 'f' | 'm';
+
 export interface ResidentProfile {
   id: string;
   name: string;
   nickname: string;
+  gender: ResidentGender;
   age: number;
   profession: string;
   personality: string;
@@ -84,6 +87,7 @@ export interface ResidentState extends ResidentProfile {
   turnsInSameRoom: number; // consecutive turns spent in current room
   eliminated: boolean;
   eliminatedTurn: number | null;
+  eliminatedOrder: number | null; // e.g. 10 for first out, 9 for second out
   lockedRoomId: RoomId | null;
   lockedTurnsRemaining: number;
 }
@@ -162,6 +166,24 @@ export interface VoteSessionResult {
   apiCalls: number;
 }
 
+export interface DayRecapScene {
+  id: string;
+  tag: string;
+  tone: 'tension' | 'secret' | 'elimination' | 'event';
+  title: string;
+  summary: string;
+  turn: number;
+}
+
+export interface DayRecapSummary {
+  day: number;
+  episodeTitle: string;
+  topScenes: DayRecapScene[];
+  biggestRiser: { resident: ResidentState; delta: number; current: number } | null;
+  biggestFaller: { resident: ResidentState; delta: number; current: number } | null;
+  eliminationsToday: ResidentState[];
+}
+
 export interface HouseState {
   turn: number;
   day: number;
@@ -171,6 +193,11 @@ export interface HouseState {
   activeAnnouncement: DirectorEvent | null;
   lastManualEventTurn: number;
   usedClueIds: string[];
+  pairConflictStreaks: Record<string, number>;
+  prioritySpotlightIds: string[];
+  prioritySpotlightTurn: number | null;
+  dayStartAffinities: Record<string, number>;
+  championId: string | null;
   residents: ResidentState[];
   feed: FeedEntry[];
   apiCallCount: number;

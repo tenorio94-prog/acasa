@@ -1,14 +1,18 @@
-import { ArrowUpRight, Lock } from 'lucide-react';
+import { ArrowUpRight, Crown, Lock } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { getShortResidentName } from '../simulation/broadcast';
 import { ROOMS } from '../simulation/grid';
-import { computeHouseThermometer } from '../simulation/rules';
+import {
+  computeHouseThermometer,
+  getEliminatedWord,
+} from '../simulation/rules';
 import type { FeedEntry, ResidentState } from '../simulation/types';
 
 interface RelationshipWebProps {
   residents: ResidentState[];
   feed: FeedEntry[];
   selectedResidentId: string | null;
+  championId?: string | null;
   onOpenResidentSheet: (id: string) => void;
 }
 
@@ -28,11 +32,11 @@ interface HoverTooltipData {
 }
 
 const CENTER_X = 170;
-const CENTER_Y = 166;
-const RING_RADIUS = 108;
-const INNER_RING_1 = 42;
-const INNER_RING_2 = 76;
-const LABEL_RADIUS = 140;
+const CENTER_Y = 134;
+const RING_RADIUS = 86;
+const INNER_RING_1 = 33;
+const INNER_RING_2 = 60;
+const LABEL_RADIUS = 113;
 
 function getResidentInitials(name: string): string {
   const parts = name
@@ -68,6 +72,7 @@ export function RelationshipWeb({
   residents,
   feed,
   selectedResidentId,
+  championId = null,
   onOpenResidentSheet,
 }: RelationshipWebProps) {
   const [focusedId, setFocusedId] = useState<string | null>(selectedResidentId);
@@ -263,7 +268,9 @@ export function RelationshipWeb({
         return {
           title: node.resident.nickname,
           badge: node.resident.eliminated
-            ? 'Eliminado'
+            ? node.resident.gender === 'f'
+              ? 'Eliminada'
+              : 'Eliminado'
             : ROOMS[node.resident.roomId].shortName,
           scoreText: `média ${avg > 0 ? '+' : ''}${avg}`,
           tone,
@@ -274,33 +281,36 @@ export function RelationshipWeb({
     return null;
   }, [hoveredEdgeKey, hoveredNodeId, edges, nodeMap, focusedResident, residents]);
 
+  const mostLovedLabel =
+    thermometer.mostLoved?.resident.gender === 'f' ? 'Querida' : 'Querido';
+
   return (
-    <div className="flex flex-1 flex-col gap-3 overflow-y-auto p-3.5">
+    <div
+      data-testid="teia-panel"
+      className="flex flex-1 flex-col gap-2 overflow-y-auto p-3"
+    >
       {/* Header */}
-      <div className="flex items-start justify-between gap-2">
-        <div>
+      <div className="flex items-center justify-between gap-2">
+        <div className="min-w-0">
           <h2 className="text-[13px] font-semibold tracking-tight text-[#FAFAFA]">
             Teia de Relações
           </h2>
-          <p className="mt-0.5 text-[11px] leading-snug text-[#8A8A96]">
-            Passe o mouse sobre nós ou linhas para ver a pontuação exata.
-          </p>
         </div>
         {activeFocusId && (
           <button
             type="button"
             onClick={() => setFocusedId(null)}
-            className="shrink-0 rounded-lg border border-white/[0.09] bg-white/[0.05] px-2.5 py-1 text-[11px] font-medium text-[#B4B4BE] transition-colors hover:bg-white/[0.1] hover:text-[#FAFAFA] whitespace-nowrap"
+            className="shrink-0 rounded-lg border border-white/[0.09] bg-white/[0.05] px-2 py-0.5 text-[11px] font-medium text-[#B4B4BE] transition-colors hover:bg-white/[0.1] hover:text-[#FAFAFA] whitespace-nowrap"
           >
             Ver todos
           </button>
         )}
       </div>
 
-      {/* Termômetro da Casa — 3 breathable mini-cards (never clipped!) */}
+      {/* Termômetro da Casa — 3 crisp mini-cards with zero clipping on Dupla */}
       <div
         data-testid="teia-thermometer"
-        className="grid shrink-0 grid-cols-3 gap-2"
+        className="grid shrink-0 grid-cols-3 gap-1.5"
       >
         <button
           type="button"
@@ -308,18 +318,18 @@ export function RelationshipWeb({
             thermometer.mostLoved &&
             setFocusedId(thermometer.mostLoved.resident.id)
           }
-          className="flex min-w-0 flex-col justify-between rounded-xl border border-white/[0.08] bg-white/[0.04] px-2.5 py-2.5 text-left transition-colors hover:border-white/[0.15] hover:bg-white/[0.07]"
+          className="flex min-w-0 flex-col justify-between rounded-xl border border-white/[0.08] bg-white/[0.04] px-2 py-1.5 text-left transition-colors hover:border-white/[0.15] hover:bg-white/[0.07]"
         >
-          <div className="flex items-center gap-1.5 text-[11px] font-medium text-[#8A8A96]">
+          <div className="flex items-center gap-1.5 text-[10.5px] font-medium text-[#8A8A96]">
             <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#10B981]" />
-            <span className="truncate">Querido(a)</span>
+            <span className="truncate">{mostLovedLabel}</span>
           </div>
-          <div className="mt-1.5 truncate text-xs font-semibold text-[#FAFAFA]">
+          <div className="mt-1 truncate text-[11.5px] font-semibold text-[#FAFAFA]">
             {thermometer.mostLoved
               ? getShortResidentName(thermometer.mostLoved.resident.nickname)
               : '—'}
           </div>
-          <div className="mt-0.5 font-mono text-[11px] font-medium text-[#10B981] tabular-nums">
+          <div className="font-mono text-[10.5px] font-medium text-[#10B981] tabular-nums">
             {thermometer.mostLoved
               ? `${thermometer.mostLoved.score >= 0 ? '+' : ''}${thermometer.mostLoved.score}`
               : '—'}
@@ -332,18 +342,18 @@ export function RelationshipWeb({
             thermometer.houseTarget &&
             setFocusedId(thermometer.houseTarget.resident.id)
           }
-          className="flex min-w-0 flex-col justify-between rounded-xl border border-white/[0.08] bg-white/[0.04] px-2.5 py-2.5 text-left transition-colors hover:border-white/[0.15] hover:bg-white/[0.07]"
+          className="flex min-w-0 flex-col justify-between rounded-xl border border-white/[0.08] bg-white/[0.04] px-2 py-1.5 text-left transition-colors hover:border-white/[0.15] hover:bg-white/[0.07]"
         >
-          <div className="flex items-center gap-1.5 text-[11px] font-medium text-[#8A8A96]">
+          <div className="flex items-center gap-1.5 text-[10.5px] font-medium text-[#8A8A96]">
             <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#F43F5E]" />
             <span className="truncate">Alvo</span>
           </div>
-          <div className="mt-1.5 truncate text-xs font-semibold text-[#FAFAFA]">
+          <div className="mt-1 truncate text-[11.5px] font-semibold text-[#FAFAFA]">
             {thermometer.houseTarget
               ? getShortResidentName(thermometer.houseTarget.resident.nickname)
               : '—'}
           </div>
-          <div className="mt-0.5 font-mono text-[11px] font-medium text-[#F43F5E] tabular-nums">
+          <div className="font-mono text-[10.5px] font-medium text-[#F43F5E] tabular-nums">
             {thermometer.houseTarget
               ? `${thermometer.houseTarget.score >= 0 ? '+' : ''}${thermometer.houseTarget.score}`
               : '—'}
@@ -355,18 +365,21 @@ export function RelationshipWeb({
           onClick={() =>
             thermometer.topDuo && setFocusedId(thermometer.topDuo.a.id)
           }
-          className="flex min-w-0 flex-col justify-between rounded-xl border border-white/[0.08] bg-white/[0.04] px-2.5 py-2.5 text-left transition-colors hover:border-white/[0.15] hover:bg-white/[0.07]"
+          className="flex min-w-0 flex-col justify-between rounded-xl border border-white/[0.08] bg-white/[0.04] px-2 py-1.5 text-left transition-colors hover:border-white/[0.15] hover:bg-white/[0.07]"
         >
-          <div className="flex items-center gap-1.5 text-[11px] font-medium text-[#8A8A96]">
+          <div className="flex items-center gap-1.5 text-[10.5px] font-medium text-[#8A8A96]">
             <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#E4E4E7]" />
             <span className="truncate">Dupla</span>
           </div>
-          <div className="mt-1.5 truncate text-xs font-semibold text-[#FAFAFA]">
+          <div
+            data-testid="teia-top-duo-names"
+            className="mt-1 text-[11px] font-semibold leading-tight tracking-tight text-[#FAFAFA] whitespace-nowrap"
+          >
             {thermometer.topDuo
               ? `${getShortResidentName(thermometer.topDuo.a.nickname)} & ${getShortResidentName(thermometer.topDuo.b.nickname)}`
               : '—'}
           </div>
-          <div className="mt-0.5 font-mono text-[11px] font-medium text-[#B4B4BE] tabular-nums">
+          <div className="font-mono text-[10.5px] font-medium text-[#B4B4BE] tabular-nums">
             {thermometer.topDuo
               ? `${thermometer.topDuo.score >= 0 ? '+' : ''}${thermometer.topDuo.score}`
               : '—'}
@@ -374,11 +387,11 @@ export function RelationshipWeb({
         </button>
       </div>
 
-      {/* Interactive Radar SVG Web — concentric guide rings, luminous node halo & non-overlapping hover readout */}
-      <div className="relative shrink-0 rounded-xl border border-white/[0.08] bg-[#0B0B0E]/90 p-2">
+      {/* Interactive Radar SVG Web — compact proportions to fit 1280x800 without scroll */}
+      <div className="relative shrink-0 rounded-xl border border-white/[0.08] bg-[#0B0B0E]/90 p-1.5">
         <svg
-          viewBox="0 0 340 332"
-          className="h-auto w-full select-none"
+          viewBox="0 0 340 268"
+          className="mx-auto block max-h-[222px] w-full select-none"
           role="img"
           aria-label="Mapa interativo de relações entre os 10 moradores"
           onMouseLeave={() => {
@@ -638,8 +651,8 @@ export function RelationshipWeb({
           })}
         </svg>
 
-        {/* Dedicated Bottom Legend / Live Hover Inspection Strip (zero overlap with 12-o'clock node) */}
-        <div className="flex min-h-[28px] items-center justify-center border-t border-white/[0.07] px-2 pt-2 pb-1 text-[11px]">
+        {/* Dedicated Bottom Legend / Live Hover Inspection Strip */}
+        <div className="flex min-h-[24px] items-center justify-center border-t border-white/[0.07] px-2 pt-1.5 pb-0.5 text-[11px]">
           {hoverTooltip ? (
             <div
               data-testid="teia-hover-tooltip"
@@ -696,14 +709,17 @@ export function RelationshipWeb({
         </div>
       </div>
 
-      {/* Selected Resident Card — Circular initials avatar, ghost "Abrir ficha ↗" & affinity/tension progress bars */}
+      {/* Selected Resident Card — Compact so Maior aliado / Maior rival fit cleanly at 1280x800 */}
       {focusedResident && focusSummary ? (
-        <div className="shrink-0 space-y-3 rounded-xl border border-white/[0.08] bg-white/[0.04] p-3.5">
-          <div className="flex items-center justify-between gap-2.5">
-            <div className="flex min-w-0 items-center gap-2.5">
+        <div
+          data-testid="teia-focus-card"
+          className="shrink-0 space-y-2 rounded-xl border border-white/[0.08] bg-white/[0.04] p-2.5"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex min-w-0 items-center gap-2">
               <div
                 aria-hidden="true"
-                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border font-mono text-[11px] font-semibold text-[#FAFAFA]"
+                className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full border font-mono text-[10px] font-semibold text-[#FAFAFA]"
                 style={{
                   backgroundColor: `${focusedResident.appearance.shirtColor}2B`,
                   borderColor: `${focusedResident.appearance.shirtColor}70`,
@@ -712,12 +728,12 @@ export function RelationshipWeb({
                 {getResidentInitials(focusedResident.nickname)}
               </div>
               <div className="min-w-0">
-                <h3 className="truncate text-[14px] font-semibold leading-tight text-[#FAFAFA]">
+                <h3 className="truncate text-[13px] font-semibold leading-tight text-[#FAFAFA]">
                   {focusedResident.nickname}
                 </h3>
-                <p className="mt-0.5 truncate text-[11px] text-[#8A8A96]">
+                <p className="truncate text-[10.5px] text-[#8A8A96]">
                   {focusedResident.eliminated
-                    ? `Eliminado no T${focusedResident.eliminatedTurn ?? 1}`
+                    ? `${getEliminatedWord(focusedResident.gender) === 'eliminada' ? 'Eliminada' : 'Eliminado'} no T${focusedResident.eliminatedTurn ?? 1}`
                     : ROOMS[focusedResident.roomId].shortName}
                 </p>
               </div>
@@ -725,32 +741,32 @@ export function RelationshipWeb({
             <button
               type="button"
               onClick={() => onOpenResidentSheet(focusedResident.id)}
-              className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-white/[0.09] bg-white/[0.05] px-2.5 py-1.5 text-xs font-medium text-[#FAFAFA] transition-colors hover:bg-white/[0.11] whitespace-nowrap"
+              className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-white/[0.09] bg-white/[0.05] px-2 py-1 text-[11px] font-medium text-[#FAFAFA] transition-colors hover:bg-white/[0.11] whitespace-nowrap"
             >
               Abrir ficha
-              <ArrowUpRight className="h-3.5 w-3.5 text-[#B4B4BE]" />
+              <ArrowUpRight className="h-3 w-3 text-[#B4B4BE]" />
             </button>
           </div>
 
-          <div className="grid grid-cols-2 gap-2">
-            <div className="rounded-lg border border-white/[0.07] bg-[#0F0F13]/85 p-2.5">
-              <div className="flex items-center gap-1.5 text-[11px] font-medium text-[#8A8A96]">
+          <div className="grid grid-cols-2 gap-1.5">
+            <div className="rounded-lg border border-white/[0.07] bg-[#0F0F13]/85 px-2.5 py-2">
+              <div className="flex items-center gap-1.5 text-[10.5px] font-medium text-[#8A8A96]">
                 <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#10B981]" />
                 Maior aliado
               </div>
-              <div className="mt-1.5 flex items-baseline justify-between gap-1">
-                <span className="truncate text-[13px] font-medium text-[#FAFAFA]">
+              <div className="mt-1 flex items-baseline justify-between gap-1">
+                <span className="truncate text-xs font-medium text-[#FAFAFA]">
                   {focusSummary.topAlly
                     ? getShortResidentName(focusSummary.topAlly.nickname)
                     : '—'}
                 </span>
-                <span className="font-mono text-xs font-medium text-[#10B981] tabular-nums">
+                <span className="font-mono text-[11px] font-medium text-[#10B981] tabular-nums">
                   {focusSummary.topAllyScore > 0
                     ? `+${focusSummary.topAllyScore}`
                     : focusSummary.topAllyScore}
                 </span>
               </div>
-              <div className="mt-2 h-1 w-full overflow-hidden rounded-full bg-white/[0.08]">
+              <div className="mt-1.5 h-1 w-full overflow-hidden rounded-full bg-white/[0.08]">
                 <div
                   className="h-full rounded-full bg-[#10B981] transition-all duration-300"
                   style={{
@@ -760,24 +776,24 @@ export function RelationshipWeb({
               </div>
             </div>
 
-            <div className="rounded-lg border border-white/[0.07] bg-[#0F0F13]/85 p-2.5">
-              <div className="flex items-center gap-1.5 text-[11px] font-medium text-[#8A8A96]">
+            <div className="rounded-lg border border-white/[0.07] bg-[#0F0F13]/85 px-2.5 py-2">
+              <div className="flex items-center gap-1.5 text-[10.5px] font-medium text-[#8A8A96]">
                 <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#F43F5E]" />
                 Maior rival
               </div>
-              <div className="mt-1.5 flex items-baseline justify-between gap-1">
-                <span className="truncate text-[13px] font-medium text-[#FAFAFA]">
+              <div className="mt-1 flex items-baseline justify-between gap-1">
+                <span className="truncate text-xs font-medium text-[#FAFAFA]">
                   {focusSummary.topRival
                     ? getShortResidentName(focusSummary.topRival.nickname)
                     : '—'}
                 </span>
-                <span className="font-mono text-xs font-medium text-[#F43F5E] tabular-nums">
+                <span className="font-mono text-[11px] font-medium text-[#F43F5E] tabular-nums">
                   {focusSummary.topRivalScore > 0
                     ? `+${focusSummary.topRivalScore}`
                     : focusSummary.topRivalScore}
                 </span>
               </div>
-              <div className="mt-2 h-1 w-full overflow-hidden rounded-full bg-white/[0.08]">
+              <div className="mt-1.5 h-1 w-full overflow-hidden rounded-full bg-white/[0.08]">
                 <div
                   className="h-full rounded-full bg-[#F43F5E] transition-all duration-300"
                   style={{
@@ -789,9 +805,8 @@ export function RelationshipWeb({
           </div>
 
           {focusSummary.secretPartners > 0 && (
-            <div className="flex items-center gap-2 rounded-lg border border-white/[0.07] bg-[#0F0F13]/85 px-2.5 py-2 text-xs text-[#B4B4BE]">
-              <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#A855F7]" />
-              <Lock className="h-3.5 w-3.5 shrink-0 text-[#A855F7]" />
+            <div className="flex items-center gap-2 rounded-lg border border-white/[0.07] bg-[#0F0F13]/85 px-2.5 py-1.5 text-[11px] text-[#B4B4BE]">
+              <Lock className="h-3 w-3 shrink-0 text-[#A855F7]" />
               <span>
                 {focusSummary.secretPartners}{' '}
                 {focusSummary.secretPartners === 1
@@ -802,11 +817,84 @@ export function RelationshipWeb({
           )}
         </div>
       ) : (
-        <div className="shrink-0 rounded-xl border border-white/[0.08] bg-white/[0.04] px-3.5 py-3 text-center text-xs leading-relaxed text-[#8A8A96]">
-          Clique em qualquer morador no círculo acima para destacar suas conexões
-          diretas e abrir sua ficha.
+        <div className="shrink-0 rounded-xl border border-white/[0.08] bg-white/[0.04] px-3 py-2 text-center text-[11px] leading-snug text-[#8A8A96]">
+          Clique em qualquer morador no radar para ver Maior aliado e Maior rival.
         </div>
       )}
+
+      {/* Compact Season Timeline Strip (10 portraits: active in color, eliminated in grayscale with #10, #9...) */}
+      <div
+        data-testid="season-timeline-strip"
+        className="shrink-0 rounded-xl border border-white/[0.08] bg-white/[0.03] px-2.5 py-2"
+      >
+        <div className="mb-1.5 flex items-center justify-between text-[10px] font-mono tracking-wider text-[#8A8A96] uppercase">
+          <span>Temporada</span>
+          <span className="tabular-nums">
+            {residents.filter((r) => !r.eliminated).length}/{residents.length} ativos
+          </span>
+        </div>
+        <div className="grid grid-cols-10 gap-1">
+          {residents.map((r) => {
+            const isChamp = championId === r.id;
+            const short = getShortResidentName(r.nickname);
+            const elimLabel =
+              r.eliminated && r.eliminatedOrder
+                ? `#${r.eliminatedOrder}`
+                : r.eliminated
+                  ? 'Out'
+                  : null;
+            return (
+              <button
+                key={r.id}
+                type="button"
+                onClick={() => setFocusedId(r.id)}
+                title={
+                  isChamp
+                    ? `${r.nickname} — ${r.gender === 'f' ? 'Campeã' : 'Campeão'} da Temporada`
+                    : r.eliminated
+                      ? `${r.nickname} — ${getEliminatedWord(r.gender) === 'eliminada' ? 'Eliminada' : 'Eliminado'} ${elimLabel ?? ''} (T${r.eliminatedTurn ?? 1})`
+                      : `${r.nickname} — Ativo`
+                }
+                className="group flex flex-col items-center gap-0.5 focus:outline-none"
+              >
+                <span
+                  className={`relative flex h-6 w-6 items-center justify-center rounded-full border font-mono text-[9px] font-semibold transition-transform group-hover:scale-110 ${
+                    isChamp
+                      ? 'border-[#F59E0B] bg-[#F59E0B]/25 text-[#F59E0B]'
+                      : r.eliminated
+                        ? 'border-white/10 bg-[#18181B] text-[#8A8A96] grayscale opacity-55'
+                        : activeFocusId === r.id
+                          ? 'border-[#F59E0B] text-[#FAFAFA]'
+                          : 'border-white/15 text-[#FAFAFA]'
+                  }`}
+                  style={
+                    !r.eliminated && !isChamp
+                      ? { backgroundColor: `${r.appearance.shirtColor}40` }
+                      : undefined
+                  }
+                >
+                  {isChamp ? (
+                    <Crown className="h-3 w-3" />
+                  ) : (
+                    short.slice(0, 2).toUpperCase()
+                  )}
+                </span>
+                <span
+                  className={`font-mono text-[8.5px] leading-none tabular-nums ${
+                    isChamp
+                      ? 'text-[#F59E0B]'
+                      : r.eliminated
+                        ? 'text-[#F43F5E]/85'
+                        : 'text-[#8A8A96]'
+                  }`}
+                >
+                  {isChamp ? '1º' : elimLabel ?? short.slice(0, 3)}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
     </div>
   );
 }

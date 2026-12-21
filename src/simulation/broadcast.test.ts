@@ -3,6 +3,7 @@ import test from 'node:test';
 import {
   buildTurnBeats,
   buildTurnSummary,
+  findHottestBeatIndex,
   getShortResidentName,
 } from './broadcast';
 import { createInitialResidents } from './defaultCast';
@@ -152,3 +153,67 @@ test('buildTurnSummary picks tension, alliance, or whisper locally without API',
   assert.equal(allianceSummary.tone, 'alliance');
   assert.equal(allianceSummary.text, 'Júlia × Marina (+12)');
 });
+
+test('v5 buildTurnBeats hoists priority leak/lock resident to Beat 1 and findHottestBeatIndex finds peak drama', () => {
+  const residents = createInitialResidents();
+  const feed: FeedEntry[] = [
+    {
+      id: 't5-bruno',
+      turn: 5,
+      day: 1,
+      phase: 'tarde',
+      timestamp: '14:00',
+      kind: 'resident',
+      residentId: 'bruno',
+      residentName: 'Bruno',
+      roomId: 'quintal',
+      action: 'falar',
+      speech: 'A piscina tá boa hoje.',
+      targetId: 'diego',
+      targetName: 'Diego',
+      deltaAffinity: 3,
+    },
+    {
+      id: 't5-marina',
+      turn: 5,
+      day: 1,
+      phase: 'tarde',
+      timestamp: '14:00',
+      kind: 'resident',
+      residentId: 'marina',
+      residentName: 'Marina',
+      roomId: 'sala_estar',
+      action: 'falar',
+      speech: 'Rafa, você falou de mim no confessionário?!',
+      targetId: 'rafa',
+      targetName: 'Rafa',
+      deltaAffinity: -12,
+    },
+    {
+      id: 't5-carla',
+      turn: 5,
+      day: 1,
+      phase: 'tarde',
+      timestamp: '14:00',
+      kind: 'resident',
+      residentId: 'carla',
+      residentName: 'Carla',
+      roomId: 'cozinha',
+      action: 'sussurrar',
+      speech: 'Precisamos fechar voto hoje.',
+      targetId: 'arnaldo',
+      targetName: 'Arnaldo',
+      deltaAffinity: 5,
+    },
+  ];
+
+  // Priority spotlight on Marina forces her reaction to Beat #1
+  const prioritized = buildTurnBeats(5, feed, residents, ['marina', 'rafa']);
+  assert.equal(prioritized[0].primaryResidentId, 'marina');
+
+  // findHottestBeatIndex picks the -12 conflict beat over casual chatter
+  const plain = buildTurnBeats(5, feed, residents);
+  const hottestIdx = findHottestBeatIndex(plain);
+  assert.equal(plain[hottestIdx].primaryResidentId, 'marina');
+});
+

@@ -329,7 +329,28 @@ function OverlayProjector({
         el.style.visibility = 'hidden';
         continue;
       }
-      el.style.transform = `translate3d(${pos.x.toFixed(1)}px, ${pos.y.toFixed(1)}px, 0) translate(-50%, -100%)`;
+
+      let renderX = pos.x;
+      let renderY = pos.y;
+
+      // Clamp Sala do Aviso loudspeaker/leak & fridge badges inside safe viewport (never clipped behind right inspector!)
+      if (key === 'speaker' || key === 'fridge') {
+        const ow = el.offsetWidth;
+        const oh = el.offsetHeight;
+        if (ow > 0 && oh > 0) {
+          const minCenterX = 16 + ow / 2;
+          const maxCenterX = Math.max(
+            minCenterX,
+            size.width - effectiveRightInset - ow / 2,
+          );
+          const minBottomY = 68 + oh;
+          const maxBottomY = Math.max(minBottomY, size.height - 138);
+          renderX = Math.min(maxCenterX, Math.max(minCenterX, renderX));
+          renderY = Math.min(maxBottomY, Math.max(minBottomY, renderY));
+        }
+      }
+
+      el.style.transform = `translate3d(${renderX.toFixed(1)}px, ${renderY.toFixed(1)}px, 0) translate(-50%, -100%)`;
       el.style.visibility = 'visible';
 
       // Clamp 2D speech bubbles strictly inside the visible viewport & outside floating HUD islands
@@ -1213,9 +1234,14 @@ function SceneConnectionBeam({
   isWhisper: boolean;
   anchorsRef: MutableRefObject<Map<string, THREE.Vector3>>;
 }) {
+  const { invalidate } = useThree();
   const solidRef = useRef<THREE.Mesh>(null);
   const dashRefs = useRef<Array<THREE.Mesh | null>>([]);
   const phaseRef = useRef(0);
+
+  useEffect(() => {
+    invalidate();
+  }, [speakerId, listenerId, isWhisper, invalidate]);
 
   useFrame((_, rawDelta) => {
     phaseRef.current += Math.min(rawDelta, 0.1);
@@ -1241,29 +1267,30 @@ function SceneConnectionBeam({
     }
 
     const angle = Math.atan2(dx, dz);
-    const pad = 0.42;
-    const usable = Math.max(0.15, dist - pad * 2);
+    const pad = 0.36;
+    const usable = Math.max(0.2, dist - pad * 2);
 
     if (!isWhisper && solidRef.current) {
       solidRef.current.visible = true;
-      solidRef.current.position.set((a.x + b.x) / 2, 0.042, (a.z + b.z) / 2);
+      // Raised to y=0.095 so the beam always sits cleanly above floor tiles & living room rug
+      solidRef.current.position.set((a.x + b.x) / 2, 0.095, (a.z + b.z) / 2);
       solidRef.current.rotation.set(0, angle, 0);
       solidRef.current.scale.set(1, 1, usable);
-      const pulse = 0.56 + 0.22 * Math.sin(phaseRef.current * 4.2);
+      const pulse = 0.74 + 0.18 * Math.sin(phaseRef.current * 4.0);
       (solidRef.current.material as THREE.MeshBasicMaterial).opacity = pulse;
     } else if (isWhisper) {
       const dashCount = 6;
-      const segLen = Math.min(0.45, (usable / dashCount) * 0.58);
+      const segLen = Math.min(0.48, (usable / dashCount) * 0.62);
       for (let i = 0; i < dashCount; i++) {
         const mesh = dashRefs.current[i];
         if (!mesh) continue;
         const frac = (i + 0.5) / dashCount;
         const t = (pad + usable * frac) / dist;
         mesh.visible = true;
-        mesh.position.set(a.x + dx * t, 0.048, a.z + dz * t);
+        mesh.position.set(a.x + dx * t, 0.1, a.z + dz * t);
         mesh.rotation.set(0, angle, 0);
         mesh.scale.set(1, 1, segLen);
-        const wave = 0.5 + 0.35 * Math.sin(phaseRef.current * 5 - i * 0.8);
+        const wave = 0.72 + 0.24 * Math.sin(phaseRef.current * 4.8 - i * 0.75);
         (mesh.material as THREE.MeshBasicMaterial).opacity = wave;
       }
     }
@@ -1271,12 +1298,12 @@ function SceneConnectionBeam({
 
   if (!isWhisper) {
     return (
-      <mesh ref={solidRef} visible={false}>
-        <boxGeometry args={[0.1, 0.018, 1]} />
+      <mesh ref={solidRef} visible={false} renderOrder={4}>
+        <boxGeometry args={[0.15, 0.024, 1]} />
         <meshBasicMaterial
           color="#f59e0b"
           transparent
-          opacity={0.72}
+          opacity={0.85}
           depthWrite={false}
         />
       </mesh>
@@ -1292,12 +1319,13 @@ function SceneConnectionBeam({
             dashRefs.current[idx] = el;
           }}
           visible={false}
+          renderOrder={4}
         >
-          <boxGeometry args={[0.1, 0.018, 1]} />
+          <boxGeometry args={[0.14, 0.024, 1]} />
           <meshBasicMaterial
-            color="#a78bfa"
+            color="#c084fc"
             transparent
-            opacity={0.82}
+            opacity={0.88}
             depthWrite={false}
           />
         </mesh>
@@ -1910,6 +1938,20 @@ export function House3D({
                     style={{ backgroundColor: resident.appearance.shirtColor }}
                   />
                   <span>{shortName}</span>
+                  {showFloatingDelta && activeBeat && (
+                    <span
+                      data-testid="persistent-affinity-delta"
+                      className={`rounded-full px-1.5 py-0.2 font-mono text-[10px] font-semibold tabular-nums ${
+                        activeBeat.deltaAffinity > 0
+                          ? 'bg-emerald-500/20 text-[#10B981]'
+                          : 'bg-rose-500/20 text-[#F43F5E]'
+                      }`}
+                    >
+                      {activeBeat.deltaAffinity > 0
+                        ? `+${activeBeat.deltaAffinity}`
+                        : activeBeat.deltaAffinity}
+                    </span>
+                  )}
                   {miniStatus && (
                     <span
                       className="inline-flex items-center opacity-85"

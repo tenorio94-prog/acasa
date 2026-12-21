@@ -1,9 +1,11 @@
 import {
   AlertTriangle,
   Apple,
+  AudioLines,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  Clapperboard,
   Compass,
   Download,
   Eye,
@@ -52,6 +54,8 @@ import { ROOMS } from '../simulation/grid';
 import {
   HOUSE_SECRET_CLUES,
   getActiveResidents,
+  getEliminatedWord,
+  getLockedWord,
   getPhaseFromTurn,
   getPhaseLabel,
 } from '../simulation/rules';
@@ -86,6 +90,7 @@ interface HUDProps {
   unreadCount: number;
   turnError: string | null;
   isMuted: boolean;
+  voiceEnabled: boolean;
   onTogglePlay: () => void;
   onNextTurn: () => void;
   onFallbackTurn: () => void;
@@ -95,6 +100,7 @@ interface HUDProps {
   onChangeModel: (model: GeminiModelId) => void;
   onChangeHybridDelay: (ms: number) => void;
   onToggleMute: () => void;
+  onToggleVoice: () => void;
   onOpenEditor: (residentId?: string) => void;
   onOpenConfessional: (residentId: string) => void;
   onSelectResident: (id: string) => void;
@@ -115,6 +121,7 @@ interface HUDProps {
     roomId: 'quarto_a' | 'sala_aviso',
   ) => void;
   onDropSecretClue: () => void;
+  onOpenDayRecap: () => void;
   onExportSave: () => void;
   onImportSave: (jsonText: string) => boolean;
   onResetHouse: () => void;
@@ -134,6 +141,7 @@ export interface BroadcastBottomDockProps {
   onPrevBeat: () => void;
   onNextBeat: () => void;
   onToggleBeatPause: () => void;
+  onJumpToDrama?: () => void;
   onSelectResident: (id: string) => void;
 }
 
@@ -192,11 +200,14 @@ export function BroadcastBottomDock({
   onPrevBeat,
   onNextBeat,
   onToggleBeatPause,
+  onJumpToDrama,
   onSelectResident,
 }: BroadcastBottomDockProps) {
   const activeBeat = beats[activeBeatIndex] ?? null;
   const totalBeats = beats.length;
   const activeCameraId = directorTvMode ? 'director' : cameraPreset;
+  const isFullAnnouncement =
+    activeBeat?.kind === 'director' || activeBeat?.kind === 'house';
 
   return (
     <div className="pointer-events-none flex flex-col items-center gap-2">
@@ -261,11 +272,16 @@ export function BroadcastBottomDock({
 
           <span className="h-7 w-px shrink-0 bg-white/[0.09]" aria-hidden="true" />
 
-          {/* Speaker + Speech + Compact Semantic Delta Pill */}
+          {/* Speaker + Speech + Compact Semantic Delta Pill (never truncates director/leak/elimination announcements!) */}
           <div className="min-w-0 flex-1">
             <p
+              data-testid="lower-third-speech"
               className={`${
-                activeBeat.speech.length > 115 ? 'line-clamp-3' : 'line-clamp-2'
+                isFullAnnouncement
+                  ? ''
+                  : activeBeat.speech.length > 115
+                    ? 'line-clamp-3'
+                    : 'line-clamp-2'
               } text-[13px] leading-snug whitespace-normal break-words`}
             >
               {activeBeat.primaryResidentId ? (
@@ -323,9 +339,22 @@ export function BroadcastBottomDock({
             </p>
           </div>
 
-          {/* Discrete Circular < || > Playback Controls */}
+          {/* Discrete Circular < || > Playback Controls + Drama Jump Button */}
           {totalBeats > 1 && (
             <div className="flex shrink-0 items-center gap-1">
+              {onJumpToDrama && (
+                <button
+                  type="button"
+                  data-testid="jump-to-drama-btn"
+                  onClick={onJumpToDrama}
+                  aria-label="Pular para a cena mais quente do turno"
+                  title="Pular para o próximo barraco / segredo"
+                  className="mr-0.5 inline-flex h-7 items-center gap-1 rounded-full border border-[#F43F5E]/30 bg-[#F43F5E]/12 px-2.5 text-[11px] font-medium text-[#FDA4AF] transition-colors hover:border-[#F43F5E]/55 hover:bg-[#F43F5E]/22 hover:text-[#FAFAFA] whitespace-nowrap"
+                >
+                  <Flame className="h-3 w-3 text-[#F43F5E]" />
+                  <span>Drama</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={onPrevBeat}
@@ -458,6 +487,7 @@ export function HUD({
   unreadCount,
   turnError,
   isMuted,
+  voiceEnabled,
   onTogglePlay,
   onNextTurn,
   onFallbackTurn,
@@ -467,6 +497,7 @@ export function HUD({
   onChangeModel,
   onChangeHybridDelay,
   onToggleMute,
+  onToggleVoice,
   onOpenEditor,
   onOpenConfessional,
   onSelectResident,
@@ -479,6 +510,7 @@ export function HUD({
   onBanquetForOne,
   onLockDuo,
   onDropSecretClue,
+  onOpenDayRecap,
   onExportSave,
   onImportSave,
   onResetHouse,
@@ -816,21 +848,21 @@ export function HUD({
           </div>
         </div>
 
-        {/* RIGHT ISLAND: Model Select (full text) | Audio | Elenco | Inspector Toggle */}
+        {/* RIGHT ISLAND: Model Select (always visible >= 1024px) | Voz | Audio | Elenco | Inspector Toggle */}
         <div
           data-testid="hud-island-right"
-          className={`pointer-events-auto flex h-11 shrink-0 items-center gap-1 rounded-full px-2.5 ${STUDIO_ISLAND}`}
+          className={`pointer-events-auto flex h-11 shrink-0 items-center gap-1 rounded-full px-2 ${STUDIO_ISLAND}`}
         >
           <label className="sr-only" htmlFor="model-select">
             Modelo Gemini
           </label>
-          <div className="relative hidden shrink-0 items-center xl:flex">
+          <div className="relative hidden shrink-0 items-center lg:flex">
             <select
               id="model-select"
               aria-label="Modelo Gemini"
               value={house.model}
               onChange={(e) => onChangeModel(e.target.value as GeminiModelId)}
-              className="h-8 shrink-0 cursor-pointer appearance-none rounded-full border border-transparent bg-transparent bg-none pr-6 pl-2.5 font-mono text-[11px] font-medium text-[#B4B4BE] whitespace-nowrap transition-colors hover:border-white/[0.09] hover:bg-white/[0.07] hover:text-[#FAFAFA] [-moz-appearance:none] [-webkit-appearance:none] focus:outline-none"
+              className="h-8 shrink-0 cursor-pointer appearance-none rounded-full border border-transparent bg-transparent bg-none pr-6 pl-2 font-mono text-[11px] font-medium text-[#B4B4BE] whitespace-nowrap transition-colors hover:border-white/[0.09] hover:bg-white/[0.07] hover:text-[#FAFAFA] [-moz-appearance:none] [-webkit-appearance:none] focus:outline-none"
             >
               <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite</option>
               <option value="gemini-3.8-flash">gemini-3.8-flash</option>
@@ -838,6 +870,31 @@ export function HUD({
             </select>
             <ChevronDown className="pointer-events-none absolute right-2 h-3.5 w-3.5 text-[#8A8A96]" />
           </div>
+
+          <button
+            type="button"
+            data-testid="voice-toggle-btn"
+            onClick={onToggleVoice}
+            aria-pressed={voiceEnabled}
+            aria-label={
+              voiceEnabled
+                ? 'Desativar narração por voz PT-BR'
+                : 'Ativar narração por voz PT-BR'
+            }
+            title={
+              voiceEnabled
+                ? 'Narração por voz ligada (clique para desligar)'
+                : 'Ativar narração das falas por voz (PT-BR)'
+            }
+            className={`inline-flex h-8 shrink-0 items-center gap-1 rounded-full px-2 text-xs font-medium transition-colors whitespace-nowrap ${
+              voiceEnabled
+                ? 'border border-[#F59E0B]/40 bg-[#F59E0B]/15 text-[#F59E0B]'
+                : 'text-[#8A8A96] hover:bg-white/[0.08] hover:text-[#FAFAFA]'
+            }`}
+          >
+            <AudioLines className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">Voz</span>
+          </button>
 
           <button
             type="button"
@@ -862,10 +919,10 @@ export function HUD({
             type="button"
             onClick={() => onOpenEditor(selectedResident?.id)}
             title="Editar elenco e instruções customizadas"
-            className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full px-2.5 text-xs font-medium text-[#B4B4BE] transition-colors hover:bg-white/[0.08] hover:text-[#FAFAFA] whitespace-nowrap"
+            className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full px-2 text-xs font-medium text-[#B4B4BE] transition-colors hover:bg-white/[0.08] hover:text-[#FAFAFA] whitespace-nowrap"
           >
             <Users className="h-3.5 w-3.5" />
-            <span className="hidden lg:inline">Elenco</span>
+            <span className="hidden xl:inline">Elenco</span>
           </button>
 
           <button
@@ -1510,7 +1567,7 @@ export function HUD({
                     <p className="mt-0.5 text-xs text-[#8A8A96]">
                       {selectedResident.age} anos · {selectedResident.profession} ·{' '}
                       {selectedResident.eliminated
-                        ? `Eliminado no T${selectedResident.eliminatedTurn ?? house.turn}`
+                        ? `${getEliminatedWord(selectedResident.gender) === 'eliminada' ? 'Eliminada' : 'Eliminado'} no T${selectedResident.eliminatedTurn ?? house.turn}`
                         : ROOMS[selectedResident.roomId].name}
                     </p>
                     {selectedResident.lockedTurnsRemaining > 0 &&
@@ -1518,7 +1575,10 @@ export function HUD({
                       !selectedResident.eliminated && (
                         <span className="mt-2 inline-flex items-center gap-1.5 rounded-md border border-white/[0.08] bg-[#18181B] px-2 py-1 font-mono text-[11px] text-[#E4E4E7] tabular-nums">
                           <KeyRound className="h-3 w-3 text-[#A855F7]" />
-                          Trancado em {ROOMS[selectedResident.lockedRoomId].shortName} (
+                          {getLockedWord(selectedResident.gender) === 'trancada'
+                            ? 'Trancada'
+                            : 'Trancado'}{' '}
+                          em {ROOMS[selectedResident.lockedRoomId].shortName} (
                           {selectedResident.lockedTurnsRemaining}T)
                         </span>
                       )}
@@ -1539,7 +1599,10 @@ export function HUD({
                 {selectedResident.eliminated ? (
                   <div className="flex items-center justify-center gap-2 rounded-lg border border-white/[0.08] bg-[#18181B] px-3 py-2 text-xs font-medium text-[#F43F5E]">
                     <UserX className="h-3.5 w-3.5" />
-                    Eliminado da casa no Turno{' '}
+                    {getEliminatedWord(selectedResident.gender) === 'eliminada'
+                      ? 'Eliminada'
+                      : 'Eliminado'}{' '}
+                    da casa no Turno{' '}
                     {selectedResident.eliminatedTurn ?? house.turn}
                   </div>
                 ) : (
@@ -1746,6 +1809,7 @@ export function HUD({
               residents={house.residents}
               feed={house.feed}
               selectedResidentId={selectedResidentId}
+              championId={house.championId}
               onOpenResidentSheet={(id) => onSelectResident(id)}
             />
           )}
@@ -1819,6 +1883,22 @@ export function HUD({
                     <span>Votação Secreta</span>
                   </button>
                 </div>
+
+                {/* Manual Day Recap Trigger (Edição do Dia — 0 API calls) */}
+                <button
+                  type="button"
+                  data-testid="director-day-recap-btn"
+                  onClick={onOpenDayRecap}
+                  className="flex w-full items-center justify-between gap-2 rounded-xl border border-white/[0.08] bg-[#18181B] px-3 py-2.5 text-left text-xs font-medium text-[#FAFAFA] transition-colors hover:bg-[#222226]"
+                >
+                  <span className="inline-flex items-center gap-2">
+                    <Clapperboard className="h-3.5 w-3.5 text-[#F59E0B]" />
+                    Resumo do Dia (Edição do Dia)
+                  </span>
+                  <span className="font-mono text-[11px] text-[#8A8A96] tabular-nums">
+                    Dia {house.day}
+                  </span>
+                </button>
               </section>
 
               {/* Fogo no Parquinho — 3 Provocações 1-Clique */}
