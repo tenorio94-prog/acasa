@@ -1,21 +1,31 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  HOUSE_SECRET_CLUES,
+  applyBanquetForOne,
   applyConfessionalEntry,
   applyDirectorEvent,
+  applyDropSecretClue,
+  applyElimination,
+  applyLeakToSpeaker,
+  applyLockDuoInRoom,
   applyTurnDecisions,
   buildResidentPerceptionSummary,
   canPerceive,
+  computeHouseThermometer,
   createInitialHouseState,
   generateOfflineConfessional,
   generateOfflineDecisions,
+  generateOfflineVoteSession,
+  getActiveResidents,
   getAutomaticEpisodeEvent,
   getPhaseFromTurn,
+  resolveVoteSession,
   sanitizeInWorldText,
   validateAndNormalizeDecisions,
 } from './rules';
 import { getRoomAt, isWalkable } from './grid';
-import type { ResidentTurnDecision } from './types';
+import type { FeedEntry, ResidentTurnDecision } from './types';
 
 test('spatial perception isolates private rooms and whispers', () => {
   const inQuartoA = { id: 'a', roomId: 'quarto_a' as const, position: { x: 5, z: 3 } };
@@ -266,4 +276,167 @@ test('Confessional records golden feed entry privately without leaking to other 
       );
     }
   }
+});
+
+test('applyLeakToSpeaker named leak drops target affinity and injects memory; anonymous skips fallout', () => {
+  const house = createInitialHouseState();
+  const rafaBefore = house.residents.find((r) => r.id === 'rafa')!;
+  const marinaBefore = house.residents.find((r) => r.id === 'marina')!;
+  const initialMarinaAff = marinaBefore.affinities.rafa ?? 0;
+
+  const secretEntry: FeedEntry = {
+    id: 'secret-1',
+    turn: 2,
+    day: 1,
+    phase: 'manha',
+    timestamp: '09:30',
+    kind: 'confessional',
+    residentId: 'rafa',
+    residentName: rafaBefore.nickname,
+    residentColor: rafaBefore.appearance.shirtColor,
+    roomId: 'sala_aviso',
+    speech: 'A Marina não joga limpo e eu não confio nela.',
+  };
+
+  // Named leak
+  const afterNamed = applyLeakToSpeaker(house, secretEntry, false);
+  assert.equal(afterNamed.feed[0].kind, 'leak');
+  assert.equal(afterNamed.feed[0].leakAnonymous, false);
+  assert.equal(afterNamed.feed[0].targetId, 'marina');
+  assert.equal(afterNamed.feed[0].deltaAffinity, -14);
+
+  const marinaAfterNamed = afterNamed.residents.find((r) => r.id === 'marina')!;
+  assert.equal(marinaAfterNamed.affinities.rafa, initialMarinaAff - 14);
+  assert.ok(
+    marinaAfterNamed.shortMemory.some((m) => m.includes('[Alto-Falante · Vazamento]')),
+  );
+
+  // Anonymous leak
+  const afterAnon = applyLeakToSpeaker(house, secretEntry, true);
+  assert.equal(afterAnon.feed[0].kind, 'leak');
+  assert.equal(afterAnon.feed[0].leakAnonymous, true);
+  assert.equal(afterAnon.feed[0].deltaAffinity, 0);
+  const marinaAfterAnon = afterAnon.residents.find((r) => r.id === 'marina')!;
+  assert.equal(marinaAfterAnon.affinities.rafa, initialMarinaAff);
+  assert.ok(
+    afterAnon.activeAnnouncement?.message.startsWith('Alguém disse nesta casa:'),
+  );
+});
+
+test('secret voting resolves ties by lowest average affinity and elimination is irreversible', () => {
+  const house = createInitialHouseState();
+  // Create a 5-5 tie between carla and bruno across all 10 voters;
+  // give carla clearly lower received affinity so tie-breaker eliminates carla.
+  const tweakedResidents = house.residents.map((r) => ({
+    ...r,
+    affinities: {
+      ...r.affinities,
+      carla: r.id === 'carla' ? 0 : -40,
+      bruno: r.id === 'bruno' ? 0 : 25,
+    },
+  }));
+  const tweakedHouse = { ...house, residents: tweakedResidents };
+
+  const voteResult = resolveVoteSession(
+    tweakedHouse,
+    [
+      { voterId: 'tico', targetId: 'carla', reason: 'Cobra demais.' },
+      { voterId: 'neide', targetId: 'carla', reason: 'Muito ríspida.' },
+      { voterId: 'bruno', targetId: 'carla', reason: 'Quer mandar na casa.' },
+      { voterId: 'julia', targetId: 'carla', reason: 'Me assusta.' },
+      { voterId: 'diego', targetId: 'carla', reason: 'Esconde algo.' },
+      { voterId: 'carla', targetId: 'bruno', reason: 'Pavio curto.' },
+      { voterId: 'rafa', targetId: 'bruno', reason: 'Clima pesado.' },
+      { voterId: 'bia', targetId: 'bruno', reason: 'Me ignorou.' },
+      { voterId: 'marina', targetId: 'bruno', reason: 'Impulsivo.' },
+      { voterId: 'arnaldo', targetId: 'bruno', reason: 'Não segue regras.' },
+    ],
+    'Vocês ainda vão sentir falta de ordem aqui.',
+  );
+
+  assert.equal(voteResult.eliminatedId, 'carla');
+  assert.ok(voteResult.tieBreakerNote);
+  assert.equal(voteResult.tally.carla, 5);
+  assert.equal(voteResult.tally.bruno, 5);
+
+  // Also test full offline vote session
+  const offlineVote = generateOfflineVoteSession(tweakedHouse);
+  assert.equal(offlineVote.ballots.length, 10);
+  assert.ok(offlineVote.eliminatedId);
+
+  // Apply irreversible elimination
+  const afterElim = applyElimination(tweakedHouse, voteResult);
+  assert.equal(getActiveResidents(afterElim.residents).length, 9);
+  const elimCarla = afterElim.residents.find((r) => r.id === 'carla')!;
+  assert.equal(elimCarla.eliminated, true);
+  assert.equal(elimCarla.eliminatedTurn, tweakedHouse.turn);
+  assert.equal(afterElim.feed[0].kind, 'elimination');
+  assert.equal(afterElim.feed[0].remainingCount, 9);
+
+  // Subsequent turn skips eliminated resident completely
+  const nextDecisions = generateOfflineDecisions(afterElim);
+  assert.equal(
+    nextDecisions.some((d) => d.id === 'carla'),
+    false,
+  );
+  const afterTurn = applyTurnDecisions(afterElim, nextDecisions);
+  assert.equal(
+    afterTurn.feed.some((e) => e.turn === afterTurn.turn && e.residentId === 'carla'),
+    false,
+  );
+
+  // House thermometer ignores eliminated residents
+  const thermo = computeHouseThermometer(afterElim.residents);
+  assert.notEqual(thermo.mostLoved?.resident.id, 'carla');
+  assert.notEqual(thermo.houseTarget?.resident.id, 'carla');
+  assert.notEqual(thermo.topDuo?.a.id, 'carla');
+  assert.notEqual(thermo.topDuo?.b.id, 'carla');
+});
+
+test('applyLockDuoInRoom locks two residents in target room for 2 turns', () => {
+  const house = createInitialHouseState();
+  const locked = applyLockDuoInRoom(house, 'carla', 'tico', 'sala_aviso');
+  const carla0 = locked.residents.find((r) => r.id === 'carla')!;
+  const tico0 = locked.residents.find((r) => r.id === 'tico')!;
+
+  assert.equal(carla0.roomId, 'sala_aviso');
+  assert.equal(tico0.roomId, 'sala_aviso');
+  assert.equal(carla0.lockedRoomId, 'sala_aviso');
+  assert.equal(carla0.lockedTurnsRemaining, 2);
+
+  // Try to move carla to cozinha during turn — validation must keep her in sala_aviso!
+  const turn1Decisions = generateOfflineDecisions(locked).map((d) =>
+    d.id === 'carla' ? { ...d, acao: 'andar' as const, destino: { x: 4, z: 11 } } : d,
+  );
+  const after1 = applyTurnDecisions(locked, turn1Decisions);
+  const carla1 = after1.residents.find((r) => r.id === 'carla')!;
+  assert.equal(carla1.roomId, 'sala_aviso');
+  assert.equal(carla1.lockedTurnsRemaining, 1);
+
+  const after2 = applyTurnDecisions(after1, generateOfflineDecisions(after1));
+  const carla2 = after2.residents.find((r) => r.id === 'carla')!;
+  assert.equal(carla2.roomId, 'sala_aviso');
+  assert.equal(carla2.lockedTurnsRemaining, 0);
+  assert.equal(carla2.lockedRoomId, null);
+});
+
+test('applyBanquetForOne and applyDropSecretClue work as specified', () => {
+  const house = createInitialHouseState();
+  const ticoBefore = house.residents.find((r) => r.id === 'tico')!;
+  const carlaBefore = house.residents.find((r) => r.id === 'carla')!;
+  const initialCarlaAffToTico = carlaBefore.affinities.tico ?? 0;
+
+  const afterBanquet = applyBanquetForOne(house, 'tico');
+  const ticoAfter = afterBanquet.residents.find((r) => r.id === 'tico')!;
+  const carlaAfter = afterBanquet.residents.find((r) => r.id === 'carla')!;
+  assert.equal(ticoAfter.energy, Math.min(100, ticoBefore.energy + 30));
+  assert.equal(ticoAfter.hunger, Math.max(0, ticoBefore.hunger - 40));
+  assert.equal(carlaAfter.affinities.tico, initialCarlaAffToTico - 5);
+
+  const clue1 = applyDropSecretClue(afterBanquet);
+  const clue2 = applyDropSecretClue(clue1);
+  assert.equal(clue1.usedClueIds.length, 1);
+  assert.equal(clue2.usedClueIds.length, 2);
+  assert.notEqual(clue1.usedClueIds[0], clue2.usedClueIds[1]);
+  assert.ok(HOUSE_SECRET_CLUES.length >= 6);
 });

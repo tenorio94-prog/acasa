@@ -495,6 +495,10 @@ export function createInitialResidents(): ResidentState[] {
       occupyingBedId: null,
       recentSpeeches: [],
       turnsInSameRoom: 0,
+      eliminated: false,
+      eliminatedTurn: null,
+      lockedRoomId: null,
+      lockedTurnsRemaining: 0,
     };
   });
 }

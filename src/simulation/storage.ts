@@ -8,6 +8,11 @@ function hydrateResidents(rawResidents: HouseState['residents']): HouseState['re
     ...r,
     recentSpeeches: Array.isArray(r.recentSpeeches) ? r.recentSpeeches.slice(-3) : [],
     turnsInSameRoom: typeof r.turnsInSameRoom === 'number' ? r.turnsInSameRoom : 0,
+    eliminated: Boolean(r.eliminated),
+    eliminatedTurn: typeof r.eliminatedTurn === 'number' ? r.eliminatedTurn : null,
+    lockedRoomId: r.lockedRoomId ?? null,
+    lockedTurnsRemaining:
+      typeof r.lockedTurnsRemaining === 'number' ? r.lockedTurnsRemaining : 0,
   }));
 }
 
@@ -31,6 +36,7 @@ export function loadHouseState(): HouseState {
       ...parsed,
       lastManualEventTurn:
         typeof parsed.lastManualEventTurn === 'number' ? parsed.lastManualEventTurn : 0,
+      usedClueIds: Array.isArray(parsed.usedClueIds) ? parsed.usedClueIds : [],
       residents: hydrateResidents(parsed.residents),
       feed: Array.isArray(parsed.feed) ? parsed.feed : fallback.feed,
     };
@@ -65,6 +71,7 @@ export function parseImportedSave(jsonText: string): HouseState | null {
       ...parsed,
       lastManualEventTurn:
         typeof parsed.lastManualEventTurn === 'number' ? parsed.lastManualEventTurn : 0,
+      usedClueIds: Array.isArray(parsed.usedClueIds) ? parsed.usedClueIds : [],
       residents: hydrateResidents(parsed.residents),
       feed: Array.isArray(parsed.feed) ? parsed.feed : base.feed,
     };

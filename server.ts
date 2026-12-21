@@ -93,10 +93,10 @@ ANTI-TELEPATIA RIGOROSA (CRÍTICO):
 
 FOCO NARRATIVO, ANTI-REPETIÇÃO E CIRCULAÇÃO ORGÂNICA:
 6. ANTI-REPETIÇÃO OBRIGATÓRIA: Cada morador recebe "falas_ja_ditas_proibido_repetir" com suas últimas falas. É ESTRITAMENTE PROIBIDO repetir a mesma acusação, metáfora, resposta ou bordão já dito antes! O morador DEVE evoluir a história: escalar o conflito, mudar de tática, reagir ao acontecimento mais novo ou mudar de assunto/pessoa.
-7. CIRCULAÇÃO ENTRE CÔMODOS: Observe "turnos_seguidos_no_mesmo_comodo" e "incentivo_circulacao". Se o morador já passou 2 ou mais momentos seguidos no mesmo cômodo, ele DEVE se mover para OUTRO cômodo da casa e interagir com um grupo diferente — nunca deixe personagens estacionados repetindo a mesma conversa.
+7. CIRCULAÇÃO ENTRE CÔMODOS: Observe "turnos_seguidos_no_mesmo_comodo", "trancado_no_comodo" e "incentivo_circulacao". Se "trancado_no_comodo" estiver preenchido, o morador NÃO PODE sair daquele cômodo e deve reagir/confrontar quem está trancado com ele. Caso contrário, após 2 ou mais momentos no mesmo cômodo, mova-se para OUTRO cômodo e interaja com pessoas diferentes.
 8. NÃO faça todos os moradores falarem de cama e geladeira ao mesmo tempo!
    - Comida e camas só devem entrar em pauta quando a necessidade apertar (fome > 60, energia < 45, estoque crítico <= 5 ou período Noite) — ou para Seu Arnaldo, que naturalmente audita a cozinha.
-   - Nos demais momentos, priorize os arcos pessoais, suspeitas e relações cruzadas de cada morador (ex.: suspeita da mala mexida no Quarto A, bilhete anônimo "Cuidado na segunda noite", cochichos da madrugada, passado mal resolvido fora da casa, pactos e ciúmes, embalagem diferente no lixo da Sala, estalo metálico no alto-falante da Sala do Aviso).
+   - Nos demais momentos, priorize os arcos pessoais, suspeitas, vazamentos recentes no alto-falante, eliminações e relações cruzadas de cada morador.
 9. Use "sussurrar" quando um morador quiser confidenciar um segredo, fazer pacto ou fofocar com uma pessoa específica por perto.
 10. A casa tem um grid lógico de x: 1..20 e z: 1..14:
    - Quarto A (4 camas): x 1..5, z 1..5 (camas em (2,2), (4,2), (2,5))
@@ -132,6 +132,50 @@ REGRAS ABSOLUTAS:
 2. É ESTRITAMENTE PROIBIDO usar palavras como "IA", "prompt", "turno", "simulação", "modelo", "sistema", "NPC", "jogo", "código" ou "algoritmo".
 3. Fale em português do Brasil natural, no tom e gírias exatos desse morador, sendo muito mais sincero, estratégico ou vulnerável do que lá fora na sala.
 4. Respeite anti-telepatia: ele só comenta o que realmente viu, ouviu ou suspeita, além dos próprios segredos e medos.`;
+
+const VOTE_SCHEMA = {
+  type: 'object',
+  properties: {
+    votos: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          votante_id: { type: 'string', description: 'ID exato do morador que está votando.' },
+          alvo_id: { type: 'string', description: 'ID exato de OUTRO morador ativo escolhido para sair.' },
+          justificativa: {
+            type: 'string',
+            description: '1 frase curta e natural (máx 125 caracteres) explicando o voto baseada em afinidades, memórias e vazamentos.',
+          },
+        },
+        required: ['votante_id', 'alvo_id', 'justificativa'],
+      },
+    },
+    despedidas: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          id: { type: 'string', description: 'ID do morador votado.' },
+          frase_despedida: {
+            type: 'string',
+            description: 'Frase final marcante e curta de despedida caso este morador seja eliminado (máx 150 caracteres).',
+          },
+        },
+        required: ['id', 'frase_despedida'],
+      },
+    },
+  },
+  required: ['votos', 'despedidas'],
+};
+
+const VOTE_SYSTEM_INSTRUCTION = `Você conduz uma votação secreta real de eliminação entre pessoas confinadas em uma casa fechada no Brasil. Cada morador ativo vota secretamente em OUTRO morador ativo para deixar a casa imediatamente.
+
+REGRAS ABSOLUTAS:
+1. Nenhum morador sabe que é uma IA ou que está em um jogo/simulação. É ESTRITAMENTE PROIBIDO usar palavras como "IA", "prompt", "turno", "simulação", "modelo", "sistema", "NPC", "jogo", "código" ou "algoritmo".
+2. Cada votante só pode escolher outro morador ATIVO (nunca votar em si mesmo) e deve basear o voto nas próprias afinidades, memórias recentes, brigas e vazamentos reais no alto-falante.
+3. Escreva justificativas curtas, humanas e afiadas em português do Brasil natural (máx 125 caracteres), respeitando o jeito de falar de cada personagem.
+4. Em "despedidas", escreva uma frase final dramática e curta para cada morador que recebeu voto, no caso de ele ser o eliminado.`;
 
 function sleep(ms: number) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -316,6 +360,58 @@ async function startServer() {
       res.status(status).json({
         error: rateLimited
           ? 'Limite de cota atingido (429). Tente novamente em alguns segundos.'
+          : message,
+        code: rateLimited ? 'RATE_LIMITED' : 'UPSTREAM_ERROR',
+      });
+    }
+  });
+
+  app.post('/api/simulate/vote', async (req, res) => {
+    const ai = getGeminiClient();
+    if (!ai) {
+      res.status(503).json({
+        error: 'Chave Gemini não configurada no servidor.',
+        code: 'MISSING_API_KEY',
+      });
+      return;
+    }
+
+    const { model: rawModel, residents, houseSummary } = req.body ?? {};
+    const model = ALLOWED_MODELS.has(rawModel)
+      ? rawModel
+      : 'gemini-3.5-flash-lite';
+
+    if (!Array.isArray(residents) || residents.length < 2) {
+      res.status(400).json({ error: 'É preciso pelo menos 2 moradores ativos para votar.' });
+      return;
+    }
+
+    try {
+      const prompt = `Situação geral da casa no momento da votação secreta:\n${JSON.stringify(houseSummary)}\n\nMoradores ATIVOS elegíveis para votar e receber votos (respeite anti-telepatia: cada votante só decide com base nas próprias memórias, vazamentos e afinidades):\n${JSON.stringify(residents)}\n\nRetorne o JSON com exatamente ${residents.length} votos em "votos" (1 por morador ativo, sem votar em si mesmo) e "despedidas" para os moradores mais votados.`;
+
+      const parsed = await callGeminiWithBackoff(
+        ai,
+        model,
+        prompt,
+        VOTE_SCHEMA,
+        2,
+        VOTE_SYSTEM_INSTRUCTION,
+      );
+
+      res.json({
+        votos: Array.isArray(parsed?.votos) ? parsed.votos : [],
+        despedidas: Array.isArray(parsed?.despedidas) ? parsed.despedidas : [],
+        apiCalls: 1,
+        model,
+      });
+    } catch (err: unknown) {
+      const rateLimited = isRateLimitError(err);
+      const status = rateLimited ? 429 : 500;
+      const message =
+        err instanceof Error ? err.message : 'Erro ao apurar a votação secreta.';
+      res.status(status).json({
+        error: rateLimited
+          ? 'Limite de cota atingido (429). Aguarde alguns segundos ou tente novamente.'
           : message,
         code: rateLimited ? 'RATE_LIMITED' : 'UPSTREAM_ERROR',
       });

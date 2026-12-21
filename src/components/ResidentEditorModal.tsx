@@ -1,4 +1,4 @@
-import { X } from 'lucide-react';
+import { ChevronDown, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import type { AccessoryType, ResidentState } from '../simulation/types';
 
@@ -135,14 +135,27 @@ export function ResidentEditorModal({
                     className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs transition-colors ${
                       active
                         ? 'bg-[#e59a3c] font-semibold text-[#111318]'
-                        : 'text-[#d6dbe6] hover:bg-white/6'
+                        : r.eliminated
+                          ? 'text-[#7c879e] opacity-65 hover:bg-white/6'
+                          : 'text-[#d6dbe6] hover:bg-white/6'
                     }`}
                   >
                     <span
                       className="h-3 w-3 shrink-0 rounded-[3px] border border-black/30"
-                      style={{ backgroundColor: r.appearance.shirtColor }}
+                      style={{
+                        backgroundColor: r.eliminated
+                          ? '#475569'
+                          : r.appearance.shirtColor,
+                      }}
                     />
-                    <span className="truncate">{r.nickname}</span>
+                    <span className={`flex-1 truncate ${r.eliminated ? 'line-through' : ''}`}>
+                      {r.nickname}
+                    </span>
+                    {r.eliminated && (
+                      <span className="shrink-0 text-[11px] font-medium opacity-80">
+                        Fora
+                      </span>
+                    )}
                   </button>
                 );
               })}
@@ -262,25 +275,28 @@ export function ResidentEditorModal({
                 </label>
                 <label className="block space-y-1">
                   <span className="text-xs font-medium text-[#b4bccd]">Acessório / Estilo</span>
-                  <select
-                    value={draft.appearance.accessory}
-                    onChange={(e) =>
-                      setDraft({
-                        ...draft,
-                        appearance: {
-                          ...draft.appearance,
-                          accessory: e.target.value as AccessoryType,
-                        },
-                      })
-                    }
-                    className="h-9 w-full rounded-lg border border-white/12 bg-[#0f131a] px-2 text-xs text-[#f4f2ee] focus:border-[#e59a3c] focus:outline-none"
-                  >
-                    {ACCESSORY_OPTIONS.map((opt) => (
-                      <option key={opt.value} value={opt.value}>
-                        {opt.label}
-                      </option>
-                    ))}
-                  </select>
+                  <div className="relative flex items-center">
+                    <select
+                      value={draft.appearance.accessory}
+                      onChange={(e) =>
+                        setDraft({
+                          ...draft,
+                          appearance: {
+                            ...draft.appearance,
+                            accessory: e.target.value as AccessoryType,
+                          },
+                        })
+                      }
+                      className="h-9 w-full cursor-pointer appearance-none rounded-lg border border-white/12 bg-[#0f131a] bg-none pr-8 pl-2.5 text-xs text-[#f4f2ee] [-moz-appearance:none] [-webkit-appearance:none] focus:border-[#e59a3c] focus:outline-none"
+                    >
+                      {ACCESSORY_OPTIONS.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                    <ChevronDown className="pointer-events-none absolute right-2.5 h-4 w-4 text-[#9aa4b8]" />
+                  </div>
                 </label>
               </section>
 

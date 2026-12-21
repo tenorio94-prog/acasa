@@ -211,15 +211,21 @@ export function ResidentMesh({
         bodyPivotRef.current.position.y = 0.16;
         group.rotation.y = bedTransform.facing;
       } else {
+        const isSpotlightSpeaker = !isMoving && sceneRole === 'speaker';
+        const targetPitch = isSpotlightSpeaker
+          ? Math.sin(elapsedRef.current * 4.6) * 0.065
+          : 0;
         bodyPivotRef.current.rotation.x = THREE.MathUtils.damp(
           bodyPivotRef.current.rotation.x,
-          0,
+          targetPitch,
           10,
           dt,
         );
         const bob = isMoving
           ? Math.abs(Math.sin(walkCycleRef.current * 2)) * 0.06
-          : Math.sin(elapsedRef.current * 2.2 + resident.age) * 0.014;
+          : isSpotlightSpeaker
+            ? Math.abs(Math.sin(elapsedRef.current * 4.8)) * 0.052
+            : Math.sin(elapsedRef.current * 2.2 + resident.age) * 0.014;
         bodyPivotRef.current.position.y = bob;
       }
     }

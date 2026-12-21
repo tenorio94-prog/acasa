@@ -2,13 +2,17 @@ import {
   buildResidentPerceptionSummary,
   generateOfflineConfessional,
   generateOfflineDecisions,
+  generateOfflineVoteSession,
+  getActiveResidents,
   getPhaseLabel,
+  resolveVoteSession,
   selectSpotlightResidents,
 } from './rules';
 import type {
   HouseState,
   ResidentState,
   ResidentTurnDecision,
+  VoteSessionResult,
 } from './types';
 
 export interface TurnExecutionResult {
@@ -111,8 +115,10 @@ export async function executeSimulationTurn(
       : null,
   };
 
+  const activeResidents = getActiveResidents(house.residents);
+
   if (house.mode === 'batch') {
-    const summaries = house.residents.map((r) =>
+    const summaries = activeResidents.map((r) =>
       buildResidentPerceptionSummary(r, house.residents, house),
     );
     const result = await postTurnRequest(
@@ -127,17 +133,17 @@ export async function executeSimulationTurn(
     return result;
   }
 
-  // Hybrid mode: 3 spotlight residents called sequentially via queue with configurable delay
+  // Hybrid mode: 3 spotlight active residents called sequentially via queue with configurable delay
   const spotlightIds = new Set(selectSpotlightResidents(house.residents, house.turn, 3));
   const localDecisions = generateOfflineDecisions(
     house,
-    new Set(house.residents.filter((r) => !spotlightIds.has(r.id)).map((r) => r.id)),
+    new Set(activeResidents.filter((r) => !spotlightIds.has(r.id)).map((r) => r.id)),
   );
 
   const aiDecisions: ResidentTurnDecision[] = [];
   let apiCalls = 0;
 
-  const spotlightResidents = house.residents.filter((r) => spotlightIds.has(r.id));
+  const spotlightResidents = activeResidents.filter((r) => spotlightIds.has(r.id));
   for (let i = 0; i < spotlightResidents.length; i++) {
     const r = spotlightResidents[i];
     const summary = buildResidentPerceptionSummary(r, house.residents, house);
@@ -218,4 +224,81 @@ export async function requestConfessionalResponse(
     thought: String(data.pensamento_interno ?? ''),
     apiCalls: typeof data.apiCalls === 'number' ? data.apiCalls : 1,
   };
+}
+
+/**
+ * Runs a single Batch secret elimination vote via POST /api/simulate/vote
+ * (or intelligent deterministic vote in Demo Offline mode).
+ */
+export async function requestVoteSession(
+  house: HouseState,
+): Promise<VoteSessionResult> {
+  const active = getActiveResidents(house.residents);
+  if (active.length < 2) {
+    throw new Error('São necessários pelo menos 2 moradores ativos para abrir votação.');
+  }
+
+  if (house.mode === 'offline') {
+    return generateOfflineVoteSession(house);
+  }
+
+  const houseSummary = {
+    dia: house.day,
+    periodo: getPhaseLabel(house.phase),
+    moradores_ativos: active.map((r) => ({ id: r.id, nome: r.nickname })),
+    comida_geladeira: house.foodStock,
+    aviso_alto_falante: house.activeAnnouncement
+      ? `${house.activeAnnouncement.title}: ${house.activeAnnouncement.message}`
+      : null,
+  };
+
+  const summaries = active.map((r) =>
+    buildResidentPerceptionSummary(r, house.residents, house),
+  );
+
+  const res = await fetch('/api/simulate/vote', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      model: house.model,
+      houseSummary,
+      residents: summaries,
+    }),
+  });
+
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    throw new Error(
+      body?.error || `Falha ao apurar votação (HTTP ${res.status}).`,
+    );
+  }
+
+  const data = await res.json();
+  const rawVotes = Array.isArray(data.votos) ? data.votos : [];
+  const mappedBallots = rawVotes.map(
+    (v: { votante_id?: string; alvo_id?: string; justificativa?: string }) => ({
+      voterId: v?.votante_id,
+      targetId: v?.alvo_id,
+      reason: v?.justificativa,
+    }),
+  );
+
+  const prelim = resolveVoteSession(
+    house,
+    mappedBallots,
+    undefined,
+    typeof data.apiCalls === 'number' ? data.apiCalls : 1,
+  );
+
+  const farewellList = Array.isArray(data.despedidas) ? data.despedidas : [];
+  const matchedFarewell = farewellList.find(
+    (f: { id?: string; frase_despedida?: string }) => f?.id === prelim.eliminatedId,
+  )?.frase_despedida;
+
+  return resolveVoteSession(
+    house,
+    mappedBallots,
+    matchedFarewell,
+    typeof data.apiCalls === 'number' ? data.apiCalls : 1,
+  );
 }

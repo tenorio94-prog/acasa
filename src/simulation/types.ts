@@ -82,6 +82,10 @@ export interface ResidentState extends ResidentProfile {
   occupyingBedId: string | null;
   recentSpeeches: string[]; // last 3 spoken lines (anti-repetition)
   turnsInSameRoom: number; // consecutive turns spent in current room
+  eliminated: boolean;
+  eliminatedTurn: number | null;
+  lockedRoomId: RoomId | null;
+  lockedTurnsRemaining: number;
 }
 
 export interface FeedEntry {
@@ -90,7 +94,13 @@ export interface FeedEntry {
   day: number;
   phase: DayPhase;
   timestamp: string;
-  kind: 'resident' | 'director' | 'house' | 'confessional';
+  kind:
+    | 'resident'
+    | 'director'
+    | 'house'
+    | 'confessional'
+    | 'leak'
+    | 'elimination';
   residentId?: string;
   residentName?: string;
   residentColor?: string;
@@ -103,12 +113,25 @@ export interface FeedEntry {
   deltaAffinity?: number;
   eventText?: string;
   confessionalQuestion?: string;
+  leakAnonymous?: boolean;
+  leakSourceName?: string;
+  remainingCount?: number;
 }
 
 export interface DirectorEvent {
   id: string;
   turn: number;
-  type: 'aviso' | 'energia' | 'suprimentos' | 'votacao' | 'custom';
+  type:
+    | 'aviso'
+    | 'energia'
+    | 'suprimentos'
+    | 'votacao'
+    | 'vazamento'
+    | 'banquete'
+    | 'trancar'
+    | 'pista'
+    | 'eliminacao'
+    | 'custom';
   title: string;
   message: string;
 }
@@ -124,6 +147,21 @@ export interface ResidentTurnDecision {
   resumo_memoria: string;
 }
 
+export interface VoteBallot {
+  voterId: string;
+  targetId: string;
+  reason: string;
+}
+
+export interface VoteSessionResult {
+  ballots: VoteBallot[];
+  tally: Record<string, number>;
+  eliminatedId: string;
+  farewell: string;
+  tieBreakerNote: string | null;
+  apiCalls: number;
+}
+
 export interface HouseState {
   turn: number;
   day: number;
@@ -132,6 +170,7 @@ export interface HouseState {
   powerOutageTurns: number;
   activeAnnouncement: DirectorEvent | null;
   lastManualEventTurn: number;
+  usedClueIds: string[];
   residents: ResidentState[];
   feed: FeedEntry[];
   apiCallCount: number;

@@ -1,6 +1,6 @@
 import { OrbitControls } from '@react-three/drei';
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
-import { Flame, Lock, Moon, Utensils, Zap } from 'lucide-react';
+import { Flame, Lock, Moon, Radio, Utensils, Zap } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type MutableRefObject } from 'react';
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
@@ -278,22 +278,26 @@ function OverlayProjector({
     }
 
     // Lightweight screen-space pill separation for nearby residents in small rooms
+    const featuredSet = new Set(featuredPairKeys ?? []);
     const pillKeys: string[] = [];
     for (const [key, pos] of screenCoords.entries()) {
-      if (key.startsWith('res-pill:') && pos.visible) {
+      if (key.startsWith('resident:') && pos.visible) {
         pillKeys.push(key);
       }
     }
-    for (let pass = 0; pass < 2; pass++) {
+    for (let pass = 0; pass < 3; pass++) {
       for (let i = 0; i < pillKeys.length; i++) {
-        const a = screenCoords.get(pillKeys[i])!;
+        const keyA = pillKeys[i];
+        const a = screenCoords.get(keyA)!;
         for (let j = i + 1; j < pillKeys.length; j++) {
-          const b = screenCoords.get(pillKeys[j])!;
+          const keyB = pillKeys[j];
+          if (featuredSet.has(keyA) && featuredSet.has(keyB)) continue;
+          const b = screenCoords.get(keyB)!;
           const dx = b.x - a.x;
           const dy = b.y - a.y;
-          if (Math.abs(dx) < 74 && Math.abs(dy) < 28) {
-            const pushY = (28 - Math.abs(dy)) * 0.55;
-            const pushX = (74 - Math.abs(dx)) * 0.22;
+          if (Math.abs(dx) < 76 && Math.abs(dy) < 28) {
+            const pushY = (28 - Math.abs(dy)) * 0.56;
+            const pushX = (76 - Math.abs(dx)) * 0.28;
             const signY = dy >= 0 ? 1 : -1;
             const signX = dx >= 0 ? 1 : -1;
             a.y -= signY * pushY;
@@ -924,37 +928,12 @@ function FurnitureProp({
 
   if (item.kind === 'speaker_pedestal') {
     return (
-      <group position={[avgX, 0, avgZ]}>
-        <mesh position={[0, 0.48, 0]} castShadow={!isSoftwareGl}>
-          <boxGeometry args={[0.78, 0.96, 0.78]} />
-          <meshStandardMaterial color="#252b38" roughness={0.5} metalness={0.3} />
-        </mesh>
-        <mesh position={[0, 0.98, 0]}>
-          <boxGeometry args={[0.82, 0.06, 0.82]} />
-          <meshStandardMaterial color="#c99846" roughness={0.28} metalness={0.75} />
-        </mesh>
-        <mesh position={[0.06, 1.1, 0.14]}>
-          <boxGeometry args={[0.32, 0.16, 0.26]} />
-          <meshStandardMaterial color="#c43838" roughness={0.3} />
-        </mesh>
-        <mesh position={[-0.14, 1.48, -0.14]}>
-          <cylinderGeometry args={[0.05, 0.06, 0.95, 10]} />
-          <meshStandardMaterial color="#3c4352" metalness={0.7} roughness={0.3} />
-        </mesh>
-        <mesh position={[-0.02, 1.9, -0.02]} rotation={[0.2, 0.6, -Math.PI / 2]}>
-          <coneGeometry args={[0.26, 0.44, 12]} />
-          <meshStandardMaterial color="#d8dde6" metalness={0.5} roughness={0.28} />
-        </mesh>
-        <mesh position={[-0.14, 2.02, -0.14]}>
-          <sphereGeometry args={[0.11, 12, 12]} />
-          <meshStandardMaterial
-            color={hasActiveAlert ? '#ff5b3b' : '#b88235'}
-            emissive={hasActiveAlert ? '#ff4422' : '#5e3c11'}
-            emissiveIntensity={hasActiveAlert ? 1.8 : 0.4}
-            roughness={0.2}
-          />
-        </mesh>
-      </group>
+      <SpeakerPedestalMesh
+        avgX={avgX}
+        avgZ={avgZ}
+        hasActiveAlert={hasActiveAlert}
+        isSoftwareGl={isSoftwareGl}
+      />
     );
   }
 
@@ -1068,6 +1047,210 @@ function FurnitureProp({
   );
 }
 
+function SpeakerPedestalMesh({
+  avgX,
+  avgZ,
+  hasActiveAlert,
+  isSoftwareGl,
+}: {
+  avgX: number;
+  avgZ: number;
+  hasActiveAlert: boolean;
+  isSoftwareGl: boolean;
+}) {
+  const waveInnerRef = useRef<THREE.Mesh>(null);
+  const waveOuterRef = useRef<THREE.Mesh>(null);
+  const phaseRef = useRef(0);
+
+  useFrame((_, rawDelta) => {
+    if (!hasActiveAlert) return;
+    phaseRef.current += Math.min(rawDelta, 0.1);
+    const t1 = (phaseRef.current * 0.95) % 1;
+    const t2 = (phaseRef.current * 0.95 + 0.5) % 1;
+
+    if (waveInnerRef.current) {
+      const s = 0.7 + t1 * 1.9;
+      waveInnerRef.current.scale.set(s, s, 1);
+      (waveInnerRef.current.material as THREE.MeshBasicMaterial).opacity =
+        (1 - t1) * 0.68;
+    }
+    if (waveOuterRef.current) {
+      const s = 0.7 + t2 * 1.9;
+      waveOuterRef.current.scale.set(s, s, 1);
+      (waveOuterRef.current.material as THREE.MeshBasicMaterial).opacity =
+        (1 - t2) * 0.68;
+    }
+  });
+
+  return (
+    <group position={[avgX, 0, avgZ]}>
+      <mesh position={[0, 0.48, 0]} castShadow={!isSoftwareGl}>
+        <boxGeometry args={[0.78, 0.96, 0.78]} />
+        <meshStandardMaterial color="#252b38" roughness={0.5} metalness={0.3} />
+      </mesh>
+      <mesh position={[0, 0.98, 0]}>
+        <boxGeometry args={[0.82, 0.06, 0.82]} />
+        <meshStandardMaterial color="#c99846" roughness={0.28} metalness={0.75} />
+      </mesh>
+      <mesh position={[0.06, 1.1, 0.14]}>
+        <boxGeometry args={[0.32, 0.16, 0.26]} />
+        <meshStandardMaterial color="#c43838" roughness={0.3} />
+      </mesh>
+      <mesh position={[-0.14, 1.48, -0.14]}>
+        <cylinderGeometry args={[0.05, 0.06, 0.95, 10]} />
+        <meshStandardMaterial color="#3c4352" metalness={0.7} roughness={0.3} />
+      </mesh>
+      <mesh position={[-0.02, 1.9, -0.02]} rotation={[0.2, 0.6, -Math.PI / 2]}>
+        <coneGeometry args={[0.26, 0.44, 12]} />
+        <meshStandardMaterial color="#d8dde6" metalness={0.5} roughness={0.28} />
+      </mesh>
+      <mesh position={[-0.14, 2.02, -0.14]}>
+        <sphereGeometry args={[0.11, 12, 12]} />
+        <meshStandardMaterial
+          color={hasActiveAlert ? '#ff7b3b' : '#b88235'}
+          emissive={hasActiveAlert ? '#f59e0b' : '#5e3c11'}
+          emissiveIntensity={hasActiveAlert ? 2.1 : 0.4}
+          roughness={0.2}
+        />
+      </mesh>
+
+      {/* Pulsing 3D amber sound wave rings during active announcements & leaks */}
+      {hasActiveAlert && (
+        <group position={[0, 0.04, 0]}>
+          <mesh ref={waveInnerRef} rotation={[-Math.PI / 2, 0, 0]}>
+            <ringGeometry args={[0.58, 0.72, 32]} />
+            <meshBasicMaterial
+              color="#f59e0b"
+              transparent
+              opacity={0.65}
+              side={THREE.DoubleSide}
+              depthWrite={false}
+            />
+          </mesh>
+          <mesh ref={waveOuterRef} rotation={[-Math.PI / 2, 0, 0]}>
+            <ringGeometry args={[0.58, 0.72, 32]} />
+            <meshBasicMaterial
+              color="#fbbf24"
+              transparent
+              opacity={0.45}
+              side={THREE.DoubleSide}
+              depthWrite={false}
+            />
+          </mesh>
+        </group>
+      )}
+    </group>
+  );
+}
+
+/**
+ * Ground-level 3D connection beam between active Scene Beat speaker and listener:
+ * solid warm amber for public speech, dashed violet segments for SEGREDO whispers.
+ */
+function SceneConnectionBeam({
+  speakerId,
+  listenerId,
+  isWhisper,
+  anchorsRef,
+}: {
+  speakerId: string;
+  listenerId: string;
+  isWhisper: boolean;
+  anchorsRef: MutableRefObject<Map<string, THREE.Vector3>>;
+}) {
+  const solidRef = useRef<THREE.Mesh>(null);
+  const dashRefs = useRef<Array<THREE.Mesh | null>>([]);
+  const phaseRef = useRef(0);
+
+  useFrame((_, rawDelta) => {
+    phaseRef.current += Math.min(rawDelta, 0.1);
+    const a = anchorsRef.current.get(`resident:${speakerId}`);
+    const b = anchorsRef.current.get(`resident:${listenerId}`);
+    if (!a || !b) {
+      if (solidRef.current) solidRef.current.visible = false;
+      for (const d of dashRefs.current) {
+        if (d) d.visible = false;
+      }
+      return;
+    }
+
+    const dx = b.x - a.x;
+    const dz = b.z - a.z;
+    const dist = Math.hypot(dx, dz);
+    if (dist < 0.45) {
+      if (solidRef.current) solidRef.current.visible = false;
+      for (const d of dashRefs.current) {
+        if (d) d.visible = false;
+      }
+      return;
+    }
+
+    const angle = Math.atan2(dx, dz);
+    const pad = 0.42;
+    const usable = Math.max(0.15, dist - pad * 2);
+
+    if (!isWhisper && solidRef.current) {
+      solidRef.current.visible = true;
+      solidRef.current.position.set((a.x + b.x) / 2, 0.042, (a.z + b.z) / 2);
+      solidRef.current.rotation.set(0, angle, 0);
+      solidRef.current.scale.set(1, 1, usable);
+      const pulse = 0.56 + 0.22 * Math.sin(phaseRef.current * 4.2);
+      (solidRef.current.material as THREE.MeshBasicMaterial).opacity = pulse;
+    } else if (isWhisper) {
+      const dashCount = 6;
+      const segLen = Math.min(0.45, (usable / dashCount) * 0.58);
+      for (let i = 0; i < dashCount; i++) {
+        const mesh = dashRefs.current[i];
+        if (!mesh) continue;
+        const frac = (i + 0.5) / dashCount;
+        const t = (pad + usable * frac) / dist;
+        mesh.visible = true;
+        mesh.position.set(a.x + dx * t, 0.048, a.z + dz * t);
+        mesh.rotation.set(0, angle, 0);
+        mesh.scale.set(1, 1, segLen);
+        const wave = 0.5 + 0.35 * Math.sin(phaseRef.current * 5 - i * 0.8);
+        (mesh.material as THREE.MeshBasicMaterial).opacity = wave;
+      }
+    }
+  });
+
+  if (!isWhisper) {
+    return (
+      <mesh ref={solidRef} visible={false}>
+        <boxGeometry args={[0.1, 0.018, 1]} />
+        <meshBasicMaterial
+          color="#f59e0b"
+          transparent
+          opacity={0.72}
+          depthWrite={false}
+        />
+      </mesh>
+    );
+  }
+
+  return (
+    <group>
+      {[0, 1, 2, 3, 4, 5].map((idx) => (
+        <mesh
+          key={idx}
+          ref={(el) => {
+            dashRefs.current[idx] = el;
+          }}
+          visible={false}
+        >
+          <boxGeometry args={[0.1, 0.018, 1]} />
+          <meshBasicMaterial
+            color="#a78bfa"
+            transparent
+            opacity={0.82}
+            depthWrite={false}
+          />
+        </mesh>
+      ))}
+    </group>
+  );
+}
+
 function CameraController({
   preset,
   presetVersion,
@@ -1091,18 +1274,7 @@ function CameraController({
   const lastFocusRef = useRef('');
   const lastBeatIdRef = useRef('');
 
-  // Manual camera preset buttons
-  useEffect(() => {
-    const sig = `${preset}:${presetVersion}`;
-    if (sig === lastPresetRef.current) return;
-    lastPresetRef.current = sig;
-    const cfg = CAMERA_PRESETS[preset] ?? CAMERA_PRESETS.overview;
-    desiredPosRef.current = new THREE.Vector3(...cfg.pos);
-    desiredTargetRef.current = new THREE.Vector3(...cfg.target);
-    if (isSoftwareGl) invalidate();
-  }, [preset, presetVersion, isSoftwareGl, invalidate]);
-
-  // Manual resident click focus
+  // Manual resident click focus (runs before explicit preset override so Confessionário -> Sala do Aviso always wins)
   useEffect(() => {
     if (!selectedResidentPos) return;
     const sig = `${selectedResidentPos.x},${selectedResidentPos.z}`;
@@ -1115,6 +1287,17 @@ function CameraController({
     desiredPosRef.current = new THREE.Vector3(tx + 10.5, 12.2, tz + 10.5);
     if (isSoftwareGl) invalidate();
   }, [selectedResidentPos, isSoftwareGl, invalidate]);
+
+  // Manual camera preset buttons & explicit Confessionário room focus
+  useEffect(() => {
+    const sig = `${preset}:${presetVersion}`;
+    if (sig === lastPresetRef.current) return;
+    lastPresetRef.current = sig;
+    const cfg = CAMERA_PRESETS[preset] ?? CAMERA_PRESETS.overview;
+    desiredPosRef.current = new THREE.Vector3(...cfg.pos);
+    desiredTargetRef.current = new THREE.Vector3(...cfg.target);
+    if (isSoftwareGl) invalidate();
+  }, [preset, presetVersion, isSoftwareGl, invalidate]);
 
   // Director (TV) cinematic pan toward the active scene beat's room with generous framing margin
   useEffect(() => {
@@ -1202,12 +1385,13 @@ export function House3D({
   const anchorsRef = useRef<Map<string, THREE.Vector3>>(new Map());
   const overlayElsRef = useRef<Map<string, HTMLDivElement>>(new Map());
 
-  // Populate static anchors (room labels + fridge tooltip anchor) once
+  // Populate static anchors (room labels + fridge tooltip + Sala do Aviso loudspeaker anchor) once
   useEffect(() => {
     for (const room of STATIC_ROOM_LABELS) {
       anchorsRef.current.set(room.key, new THREE.Vector3(room.x, room.y, room.z));
     }
     anchorsRef.current.set('fridge', new THREE.Vector3(1.5, 2.02, 9.5));
+    anchorsRef.current.set('speaker', new THREE.Vector3(18.5, 2.38, 2.5));
   }, []);
 
   const bindOverlayEl = (key: string) => (el: HTMLDivElement | null) => {
@@ -1218,13 +1402,28 @@ export function House3D({
     }
   };
 
+  const activeResidents = useMemo(
+    () => house.residents.filter((r) => !r.eliminated),
+    [house.residents],
+  );
+
   const selectedResident = useMemo(
-    () => house.residents.find((r) => r.id === selectedResidentId) ?? null,
-    [house.residents, selectedResidentId],
+    () => activeResidents.find((r) => r.id === selectedResidentId) ?? null,
+    [activeResidents, selectedResidentId],
+  );
+
+  const isGlobalAnnouncementScene = Boolean(
+    directorTvMode &&
+      activeBeat &&
+      !activeBeat.primaryResidentId &&
+      (activeBeat.kind === 'director' ||
+        (activeBeat.kind === 'house' && activeBeat.turn > 1)),
   );
 
   const hasActiveAlert = Boolean(
-    house.activeAnnouncement && house.activeAnnouncement.turn >= house.turn - 1,
+    isGlobalAnnouncementScene ||
+      (house.activeAnnouncement &&
+        house.activeAnnouncement.turn >= house.turn - 1),
   );
 
   // Director TV: STRICTLY 1 active speech bubble per scene (zero overlap!)
@@ -1240,7 +1439,8 @@ export function House3D({
       if (
         activeBeat.primaryResidentId &&
         activeBeat.speech &&
-        activeBeat.kind !== 'action'
+        activeBeat.kind !== 'action' &&
+        activeResidents.some((r) => r.id === activeBeat.primaryResidentId)
       ) {
         map.set(activeBeat.primaryResidentId, {
           text: activeBeat.speech,
@@ -1255,13 +1455,13 @@ export function House3D({
       selectedResidentId,
       activeBeat?.primaryResidentId ?? null,
       activeBeat?.secondaryResidentId ?? null,
-      ...house.residents.map((r) => r.id),
+      ...activeResidents.map((r) => r.id),
     ].filter((id): id is string => Boolean(id));
 
     for (const id of priorityIds) {
       if (map.size >= 2) break;
       if (map.has(id)) continue;
-      const resident = house.residents.find((r) => r.id === id);
+      const resident = activeResidents.find((r) => r.id === id);
       if (resident && resident.currentSpeech) {
         map.set(id, {
           text: resident.currentSpeech,
@@ -1272,12 +1472,24 @@ export function House3D({
     }
 
     return map;
-  }, [showBubbles, directorTvMode, activeBeat, selectedResidentId, house.residents]);
+  }, [showBubbles, directorTvMode, activeBeat, selectedResidentId, activeResidents]);
 
+  // Keep residents collapsed to tiny dots during BOTH spotlight dialogues AND global Alto-Falante scenes!
   const hasSpotlightScene = Boolean(
-    directorTvMode && activeBeat && activeBeat.primaryResidentId,
+    directorTvMode &&
+      activeBeat &&
+      (activeBeat.primaryResidentId || isGlobalAnnouncementScene),
   );
   const showFridgeTooltip = hoveredFridge || pinnedFridge;
+
+  const showConnectionBeam = Boolean(
+    directorTvMode &&
+      activeBeat?.primaryResidentId &&
+      activeBeat?.secondaryResidentId &&
+      activeBeat.primaryResidentId !== activeBeat.secondaryResidentId &&
+      activeResidents.some((r) => r.id === activeBeat.primaryResidentId) &&
+      activeResidents.some((r) => r.id === activeBeat.secondaryResidentId),
+  );
 
   if (contextLost) {
     return (
@@ -1362,7 +1574,7 @@ export function House3D({
             />
           ))}
 
-          {house.residents.map((resident) => {
+          {activeResidents.map((resident) => {
             let sceneRole: ResidentSceneRole = 'none';
             if (directorTvMode && activeBeat) {
               if (activeBeat.primaryResidentId === resident.id) {
@@ -1384,6 +1596,17 @@ export function House3D({
               />
             );
           })}
+
+          {showConnectionBeam &&
+            activeBeat?.primaryResidentId &&
+            activeBeat?.secondaryResidentId && (
+              <SceneConnectionBeam
+                speakerId={activeBeat.primaryResidentId}
+                listenerId={activeBeat.secondaryResidentId}
+                isWhisper={activeBeat.kind === 'whisper'}
+                anchorsRef={anchorsRef}
+              />
+            )}
 
           <CameraController
             preset={cameraPreset}
@@ -1451,8 +1674,32 @@ export function House3D({
           )}
         </div>
 
-        {/* 10 Resident Overlays: Full pill for featured scene cast; tiny colored dot for off-scene cast in Director TV */}
-        {house.residents.map((resident) => {
+        {/* Pulsing Amber Indicator over Sala do Aviso during Global Announcements & Leaks */}
+        <div
+          ref={bindOverlayEl('speaker')}
+          style={{ visibility: 'hidden' }}
+          className="absolute top-0 left-0 z-30 will-change-transform"
+        >
+          {isGlobalAnnouncementScene && activeBeat && (
+            <div
+              data-testid="speaker-broadcast-wave"
+              className="relative flex flex-col items-center"
+            >
+              <span
+                aria-hidden="true"
+                className="animate-speaker-wave pointer-events-none absolute -inset-2 rounded-full border-2 border-amber-400/70"
+              />
+              <div className="relative flex items-center gap-1.5 rounded-full border border-amber-400/75 bg-[#0d1424]/90 px-3 py-1 text-xs font-semibold text-amber-200 shadow-[0_10px_28px_rgba(245,158,11,0.35)] backdrop-blur-md whitespace-nowrap">
+                <Radio className="h-3.5 w-3.5 text-[#fbbf24]" />
+                <span>{activeBeat.speakerName}</span>
+                <span className="h-2 w-2 rounded-full bg-[#f59e0b]" />
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Active Resident Overlays: Full pill for featured scene cast; tiny colored dot for off-scene cast in Director TV */}
+        {activeResidents.map((resident) => {
           const shortName = getShortResidentName(resident.nickname);
           const miniStatus = getResidentMiniStatus(resident);
           const bubble = visibleBubbles.get(resident.id);
@@ -1465,6 +1712,12 @@ export function House3D({
           const isFeatured =
             isSpeaker || isListener || isSelected || isHovered || Boolean(bubble);
           const collapseToDot = hasSpotlightScene && !isFeatured;
+          const showFloatingDelta = Boolean(
+            directorTvMode &&
+              activeBeat &&
+              activeBeat.deltaAffinity !== 0 &&
+              activeBeat.secondaryResidentId === resident.id,
+          );
 
           return (
             <div
@@ -1479,6 +1732,23 @@ export function House3D({
                     : 'z-10'
               }`}
             >
+              {/* Floating Affinity Delta (+8 / -10) rising above affected resident */}
+              {showFloatingDelta && activeBeat && (
+                <span
+                  key={`delta-${activeBeat.id}`}
+                  data-testid="floating-affinity-delta"
+                  className={`animate-float-delta pointer-events-none absolute -top-7 left-1/2 -translate-x-1/2 rounded-full border px-2 py-0.5 font-mono text-xs font-bold shadow-lg backdrop-blur-md tabular-nums ${
+                    activeBeat.deltaAffinity > 0
+                      ? 'border-emerald-400/60 bg-emerald-950/90 text-emerald-300'
+                      : 'border-rose-400/60 bg-rose-950/90 text-rose-300'
+                  }`}
+                >
+                  {activeBeat.deltaAffinity > 0
+                    ? `+${activeBeat.deltaAffinity}`
+                    : activeBeat.deltaAffinity}
+                </span>
+              )}
+
               {/* Single Featured Broadcast Speech Bubble — Glassmorphism & full untruncated text */}
               {bubble && (
                 <button

@@ -76,27 +76,48 @@ export function buildTurnBeats(
   const beats: SceneBeat[] = [];
   const consumedEntryIds = new Set<string>();
 
-  // 1. Director announcements & house crisis events first
+  // 1. Director announcements, leaks, eliminations & house crisis events first
   for (const entry of turnEntries) {
-    if (entry.kind === 'director' || entry.kind === 'house') {
+    if (
+      entry.kind === 'director' ||
+      entry.kind === 'house' ||
+      entry.kind === 'leak' ||
+      entry.kind === 'elimination'
+    ) {
       consumedEntryIds.add(entry.id);
       const isTurn1Opening = turn === 1 && entry.kind === 'house';
       beats.push({
         id: `beat-${entry.id}`,
         turn,
         roomId: entry.roomId,
-        kind: entry.kind,
+        kind:
+          entry.kind === 'leak' || entry.kind === 'elimination'
+            ? 'director'
+            : entry.kind,
         primaryResidentId: null,
         secondaryResidentId: null,
         speakerName:
-          entry.kind === 'director' ? 'Alto-Falante' : ROOMS[entry.roomId].shortName,
-        speakerColor: entry.kind === 'director' ? '#f59e0b' : '#94a3b8',
+          entry.kind === 'leak'
+            ? 'Vazamento'
+            : entry.kind === 'elimination'
+              ? 'Eliminação'
+              : entry.kind === 'director'
+                ? 'Alto-Falante'
+                : ROOMS[entry.roomId].shortName,
+        speakerColor:
+          entry.kind === 'elimination' || entry.kind === 'leak'
+            ? '#fb7185'
+            : entry.kind === 'director'
+              ? '#f59e0b'
+              : '#94a3b8',
         targetName: null,
         speech: isTurn1Opening
           ? 'Primeira manhã na casa trancada: porta selada até o aviso final e apenas 8 camas para 10 moradores.'
-          : entry.eventText ?? '',
+          : entry.kind === 'elimination' && entry.speech
+            ? `${entry.eventText ?? ''} “${entry.speech}”`
+            : entry.eventText ?? '',
         secondarySpeech: '',
-        deltaAffinity: 0,
+        deltaAffinity: entry.deltaAffinity ?? 0,
       });
     }
   }
@@ -174,8 +195,29 @@ export function buildTurnSummary(turn: number, feed: FeedEntry[]): TurnSummary {
   if (turnEntries.length === 0) {
     return {
       label: 'Ao Vivo',
-      text: 'A casa acompanha o ritmo dos 10 moradores.',
+      text: 'A casa acompanha o ritmo dos moradores.',
       tone: 'calm',
+    };
+  }
+
+  // 0. Elimination or Loudspeaker Leak takes top dramatic spotlight
+  const elimEvent = turnEntries.find((e) => e.kind === 'elimination');
+  if (elimEvent && elimEvent.eventText) {
+    return {
+      label: 'Eliminação',
+      text: elimEvent.eventText,
+      tone: 'tension',
+    };
+  }
+
+  const leakEvent = turnEntries.find((e) => e.kind === 'leak');
+  if (leakEvent) {
+    return {
+      label: 'Vazamento',
+      text: leakEvent.leakAnonymous
+        ? 'Fala anônima exposta no alto-falante'
+        : `Fala de ${getShortResidentName(leakEvent.leakSourceName ?? '')} vazada na casa`,
+      tone: 'tension',
     };
   }
 

@@ -8,7 +8,9 @@ import {
   Download,
   Eye,
   EyeOff,
+  Flame,
   Footprints,
+  KeyRound,
   Loader2,
   Lock,
   Megaphone,
@@ -21,7 +23,9 @@ import {
   PanelRightOpen,
   Pause,
   Play,
+  Radio,
   RotateCcw,
+  Search,
   SkipForward,
   Sliders,
   Smile,
@@ -30,7 +34,9 @@ import {
   Upload,
   UserPen,
   Users,
+  UserX,
   Utensils,
+  UtensilsCrossed,
   Volume2,
   VolumeX,
   Vote,
@@ -43,7 +49,12 @@ import {
   type SceneBeat,
 } from '../simulation/broadcast';
 import { ROOMS } from '../simulation/grid';
-import { getPhaseFromTurn, getPhaseLabel } from '../simulation/rules';
+import {
+  HOUSE_SECRET_CLUES,
+  getActiveResidents,
+  getPhaseFromTurn,
+  getPhaseLabel,
+} from '../simulation/rules';
 import type {
   DirectorEvent,
   FeedEntry,
@@ -55,7 +66,12 @@ import type { CameraPreset } from './House3D';
 import { RelationshipWeb } from './RelationshipWeb';
 
 export type SidebarTab = 'feed' | 'morador' | 'teia' | 'diretor';
-type FeedCategoryFilter = 'tudo' | 'falas' | 'segredos' | 'eventos';
+type FeedCategoryFilter =
+  | 'tudo'
+  | 'marcantes'
+  | 'falas'
+  | 'segredos'
+  | 'eventos';
 
 interface HUDProps {
   house: HouseState;
@@ -87,6 +103,15 @@ interface HUDProps {
     title: string,
     message: string,
   ) => void;
+  onLeakEntry: (entry: FeedEntry, anonymous: boolean) => void;
+  onStartVote: () => void;
+  onBanquetForOne: (residentId: string) => void;
+  onLockDuo: (
+    residentAId: string,
+    residentBId: string,
+    roomId: 'quarto_a' | 'sala_aviso',
+  ) => void;
+  onDropSecretClue: () => void;
   onExportSave: () => void;
   onImportSave: (jsonText: string) => boolean;
   onResetHouse: () => void;
@@ -120,6 +145,7 @@ const CAMERA_BUTTONS: { id: CameraPreset; label: string }[] = [
 
 const FEED_FILTER_BUTTONS: { id: FeedCategoryFilter; label: string }[] = [
   { id: 'tudo', label: 'Tudo' },
+  { id: 'marcantes', label: 'Marcantes' },
   { id: 'falas', label: 'Falas' },
   { id: 'segredos', label: 'Segredos' },
   { id: 'eventos', label: 'Eventos' },
@@ -169,11 +195,11 @@ export function BroadcastBottomDock({
 
   return (
     <div className="pointer-events-none absolute inset-x-3 bottom-3 z-20 flex flex-col items-center gap-2">
-      {/* Refined Glassmorphism TV Caption Strip (14px text, up to 2 lines, zero ellipsis on T1) */}
+      {/* Refined Glassmorphism TV Caption Strip (14px text, up to 3 lines — never clips speeches or announcements) */}
       {activeBeat && (
         <div
           aria-live="polite"
-          className={`pointer-events-auto flex w-full max-w-[820px] items-center gap-3 rounded-2xl border px-4 py-2.5 shadow-2xl ${GLASS_SURFACE}`}
+          className={`pointer-events-auto flex w-full max-w-[880px] items-center gap-3 rounded-2xl border px-4 py-2.5 shadow-2xl ${GLASS_SURFACE}`}
         >
           {/* Scene Counter + Room */}
           <div className="flex shrink-0 items-center gap-2 font-mono text-xs font-semibold tracking-wide uppercase tabular-nums">
@@ -197,9 +223,9 @@ export function BroadcastBottomDock({
 
           <span className="h-5 w-px shrink-0 bg-white/12" aria-hidden="true" />
 
-          {/* Speaker + 14px Caption */}
+          {/* Speaker + 14px Caption (line-clamp-3 prevents truncating speeches up to 140 chars & full alerts) */}
           <div className="min-w-0 flex-1">
-            <p className="line-clamp-2 text-sm leading-relaxed whitespace-normal break-words">
+            <p className="line-clamp-3 text-[13.5px] leading-snug whitespace-normal break-words">
               {activeBeat.primaryResidentId ? (
                 <button
                   type="button"
@@ -384,17 +410,52 @@ export function HUD({
   onChangeTab,
   onToggleSidebar,
   onTriggerDirectorEvent,
+  onLeakEntry,
+  onStartVote,
+  onBanquetForOne,
+  onLockDuo,
+  onDropSecretClue,
   onExportSave,
   onImportSave,
   onResetHouse,
 }: HUDProps) {
   const [feedFilter, setFeedFilter] = useState<FeedCategoryFilter>('tudo');
   const [showThoughts, setShowThoughts] = useState(false);
+  const [openLeakEntryId, setOpenLeakEntryId] = useState<string | null>(null);
   const [customTitle, setCustomTitle] = useState('');
   const [customMessage, setCustomMessage] = useState('');
   const [customFormError, setCustomFormError] = useState('');
   const [importStatus, setImportStatus] = useState('');
   const [confirmReset, setConfirmReset] = useState(false);
+
+  const activeResidents = useMemo(
+    () => getActiveResidents(house.residents),
+    [house.residents],
+  );
+  const [banquetTargetId, setBanquetTargetId] = useState('');
+  const [lockResidentAId, setLockResidentAId] = useState('');
+  const [lockResidentBId, setLockResidentBId] = useState('');
+  const [lockRoomId, setLockRoomId] = useState<'quarto_a' | 'sala_aviso'>(
+    'quarto_a',
+  );
+
+  const resolvedBanquetId = activeResidents.some((r) => r.id === banquetTargetId)
+    ? banquetTargetId
+    : activeResidents[0]?.id ?? '';
+  const resolvedLockAId = activeResidents.some((r) => r.id === lockResidentAId)
+    ? lockResidentAId
+    : activeResidents[0]?.id ?? '';
+  const resolvedLockBId =
+    activeResidents.some(
+      (r) => r.id === lockResidentBId && r.id !== resolvedLockAId,
+    )
+      ? lockResidentBId
+      : activeResidents.find((r) => r.id !== resolvedLockAId)?.id ?? '';
+
+  const remainingCluesCount = Math.max(
+    0,
+    HOUSE_SECRET_CLUES.length - (house.usedClueIds?.length ?? 0),
+  );
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -410,6 +471,16 @@ export function HUD({
   const filteredFeed = useMemo(() => {
     return house.feed.filter((entry) => {
       if (feedFilter === 'tudo') return true;
+      if (feedFilter === 'marcantes') {
+        return (
+          Math.abs(entry.deltaAffinity ?? 0) >= 8 ||
+          entry.action === 'sussurrar' ||
+          entry.kind === 'leak' ||
+          entry.kind === 'confessional' ||
+          entry.kind === 'director' ||
+          entry.kind === 'elimination'
+        );
+      }
       if (feedFilter === 'falas') {
         return (
           (entry.kind === 'resident' &&
@@ -421,11 +492,17 @@ export function HUD({
       if (feedFilter === 'segredos') {
         return (
           (entry.kind === 'resident' && entry.action === 'sussurrar') ||
-          entry.kind === 'confessional'
+          entry.kind === 'confessional' ||
+          entry.kind === 'leak'
         );
       }
       if (feedFilter === 'eventos') {
-        return entry.kind === 'director' || entry.kind === 'house';
+        return (
+          entry.kind === 'director' ||
+          entry.kind === 'house' ||
+          entry.kind === 'leak' ||
+          entry.kind === 'elimination'
+        );
       }
       return true;
     });
@@ -779,11 +856,11 @@ export function HUD({
               </div>
 
               {/* Filter Bar + Private Thoughts Toggle */}
-              <div className="flex items-center justify-between gap-2 border-b border-white/8 px-4 py-2.5">
+              <div className="flex items-center justify-between gap-2 border-b border-white/8 px-3.5 py-2.5">
                 <div
                   role="group"
                   aria-label="Filtrar eventos do feed"
-                  className="flex items-center gap-0.5 rounded-xl border border-white/10 bg-[#080d18]/70 p-0.5"
+                  className="flex flex-1 items-center justify-between gap-0.5 rounded-xl border border-white/10 bg-[#080d18]/70 p-0.5"
                 >
                   {FEED_FILTER_BUTTONS.map((btn) => {
                     const active = feedFilter === btn.id;
@@ -792,9 +869,11 @@ export function HUD({
                         key={btn.id}
                         type="button"
                         onClick={() => setFeedFilter(btn.id)}
-                        className={`rounded-lg px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
+                        className={`rounded-lg px-2 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
                           active
-                            ? 'bg-white/15 text-[#f8f6f0]'
+                            ? btn.id === 'marcantes'
+                              ? 'bg-[#f59e0b]/25 text-[#fde68a]'
+                              : 'bg-white/15 text-[#f8f6f0]'
                             : 'text-[#94a0b8] hover:text-[#e8edf6]'
                         }`}
                       >
@@ -814,9 +893,9 @@ export function HUD({
                       : 'Mostrar pensamentos privados'
                   }
                   aria-label="Mostrar pensamentos privados"
-                  className={`inline-flex shrink-0 items-center gap-1.5 rounded-xl border px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
+                  className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border transition-colors ${
                     showThoughts
-                      ? 'border-amber-400/50 bg-amber-500/15 text-amber-200'
+                      ? 'border-amber-400/50 bg-amber-500/18 text-amber-200'
                       : 'border-white/10 bg-[#080d18]/70 text-[#9aa4b8] hover:text-[#e8edf6]'
                   }`}
                 >
@@ -825,7 +904,6 @@ export function HUD({
                   ) : (
                     <EyeOff className="h-4 w-4" />
                   )}
-                  <span>Mente</span>
                 </button>
               </div>
 
@@ -837,7 +915,96 @@ export function HUD({
                   </p>
                 ) : (
                   filteredFeed.map((entry) => {
+                    if (entry.kind === 'elimination') {
+                      return (
+                        <article
+                          key={entry.id}
+                          data-testid="feed-elimination-card"
+                          className="space-y-2.5 rounded-2xl border border-rose-400/45 bg-gradient-to-b from-rose-500/18 via-[#1e101c]/90 to-[#0e1320]/95 p-4 shadow-[inset_0_1px_0_rgba(255,255,255,0.1)]"
+                        >
+                          <div className="flex items-center justify-between gap-2 text-xs">
+                            <div className="flex min-w-0 items-center gap-2">
+                              <UserX className="h-4 w-4 shrink-0 text-rose-400" />
+                              <span className="font-mono font-bold tracking-wide text-rose-300 uppercase">
+                                Eliminação
+                              </span>
+                              {typeof entry.remainingCount === 'number' && (
+                                <span className="rounded-md border border-amber-400/35 bg-amber-500/15 px-1.5 py-0.5 font-mono text-xs font-semibold text-amber-200 tabular-nums">
+                                  {entry.remainingCount} na casa
+                                </span>
+                              )}
+                            </div>
+                            <span className="shrink-0 font-mono text-xs text-rose-200/80 tabular-nums">
+                              T{entry.turn}
+                            </span>
+                          </div>
+
+                          <div className="flex items-center gap-2">
+                            {entry.residentColor && (
+                              <span
+                                className="h-3 w-3 shrink-0 rounded-full ring-2 ring-rose-400/40"
+                                style={{ backgroundColor: entry.residentColor }}
+                              />
+                            )}
+                            <p className="text-sm font-semibold text-[#f8f6f0]">
+                              {entry.eventText}
+                            </p>
+                          </div>
+
+                          {entry.speech && (
+                            <p className="rounded-xl border border-white/10 bg-[#080d18]/65 px-3 py-2 text-sm leading-relaxed italic text-rose-100">
+                              “{entry.speech}”
+                            </p>
+                          )}
+                        </article>
+                      );
+                    }
+
+                    if (entry.kind === 'leak') {
+                      const hasFallout =
+                        typeof entry.deltaAffinity === 'number' &&
+                        entry.deltaAffinity !== 0 &&
+                        Boolean(entry.targetName);
+                      return (
+                        <article
+                          key={entry.id}
+                          data-testid="feed-leak-card"
+                          className="space-y-2 rounded-2xl border border-amber-400/45 bg-gradient-to-b from-amber-500/16 via-rose-950/35 to-[#121626]/90 p-3.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.1)]"
+                        >
+                          <div className="flex items-center justify-between gap-2 text-xs">
+                            <div className="flex min-w-0 items-center gap-2">
+                              <Radio className="h-4 w-4 shrink-0 text-[#fbbf24]" />
+                              <span className="font-mono font-bold tracking-wide text-[#fbbf24] uppercase">
+                                Vazamento
+                              </span>
+                              <span className="rounded-md border border-rose-400/35 bg-rose-500/20 px-1.5 py-0.5 font-mono text-xs font-semibold text-rose-200">
+                                {entry.leakAnonymous ? 'Anônimo' : 'Com nome'}
+                              </span>
+                            </div>
+                            <span className="shrink-0 font-mono text-xs text-amber-200/80 tabular-nums">
+                              T{entry.turn}
+                            </span>
+                          </div>
+
+                          <p className="text-sm leading-relaxed text-amber-50">
+                            {entry.eventText}
+                          </p>
+
+                          {hasFallout && (
+                            <div className="flex items-center gap-1.5 text-xs">
+                              <Flame className="h-3.5 w-3.5 text-rose-400" />
+                              <span className="rounded-md bg-rose-500/20 px-2 py-0.5 font-mono text-xs font-semibold text-rose-200 tabular-nums">
+                                {getShortResidentName(entry.targetName ?? '')}{' '}
+                                {entry.deltaAffinity}
+                              </span>
+                            </div>
+                          )}
+                        </article>
+                      );
+                    }
+
                     if (entry.kind === 'confessional') {
+                      const leakPickerOpen = openLeakEntryId === entry.id;
                       return (
                         <article
                           key={entry.id}
@@ -863,9 +1030,31 @@ export function HUD({
                                 {getShortResidentName(entry.residentName ?? '')}
                               </button>
                             </div>
-                            <span className="shrink-0 font-mono text-xs text-amber-200/80 tabular-nums">
-                              T{entry.turn}
-                            </span>
+                            <div className="flex shrink-0 items-center gap-2">
+                              {entry.speech && (
+                                <button
+                                  type="button"
+                                  data-testid="leak-trigger-btn"
+                                  onClick={() =>
+                                    setOpenLeakEntryId(
+                                      leakPickerOpen ? null : entry.id,
+                                    )
+                                  }
+                                  title="Vazar esta fala no Alto-Falante"
+                                  className={`inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 text-xs font-semibold transition-colors ${
+                                    leakPickerOpen
+                                      ? 'border-amber-400/60 bg-amber-500/25 text-amber-100'
+                                      : 'border-white/15 bg-white/[0.06] text-amber-200 hover:border-amber-400/45 hover:bg-amber-500/18'
+                                  }`}
+                                >
+                                  <Radio className="h-3.5 w-3.5" />
+                                  Vazar
+                                </button>
+                              )}
+                              <span className="font-mono text-xs text-amber-200/80 tabular-nums">
+                                T{entry.turn}
+                              </span>
+                            </div>
                           </div>
                           {entry.confessionalQuestion && (
                             <p className="text-xs font-medium text-amber-200/90">
@@ -876,6 +1065,37 @@ export function HUD({
                             <p className="text-sm leading-relaxed text-[#f8f6f0]">
                               “{entry.speech}”
                             </p>
+                          )}
+                          {leakPickerOpen && entry.speech && (
+                            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-400/35 bg-[#080d18]/80 px-3 py-2 text-xs">
+                              <span className="font-medium text-amber-200">
+                                Tocar no Alto-Falante:
+                              </span>
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  data-testid="leak-named-btn"
+                                  onClick={() => {
+                                    onLeakEntry(entry, false);
+                                    setOpenLeakEntryId(null);
+                                  }}
+                                  className="rounded-lg bg-[#f59e0b] px-2.5 py-1 text-xs font-semibold text-[#0b101d] hover:bg-[#fbbf24]"
+                                >
+                                  Com nome
+                                </button>
+                                <button
+                                  type="button"
+                                  data-testid="leak-anon-btn"
+                                  onClick={() => {
+                                    onLeakEntry(entry, true);
+                                    setOpenLeakEntryId(null);
+                                  }}
+                                  className="rounded-lg border border-white/15 bg-white/[0.08] px-2.5 py-1 text-xs font-semibold text-[#f8f6f0] hover:bg-white/[0.15]"
+                                >
+                                  Anônimo
+                                </button>
+                              </div>
+                            </div>
                           )}
                           {showThoughts && entry.thought && (
                             <p className="flex items-start gap-2 rounded-xl border border-white/8 bg-[#080d18]/65 px-3 py-2 text-xs leading-relaxed text-[#b8c2d6]">
@@ -933,6 +1153,7 @@ export function HUD({
                     const hasAffinityDelta =
                       typeof entry.deltaAffinity === 'number' &&
                       entry.deltaAffinity !== 0;
+                    const leakPickerOpen = openLeakEntryId === entry.id;
 
                     return (
                       <article
@@ -972,19 +1193,41 @@ export function HUD({
                             </span>
                           </div>
 
-                          {hasAffinityDelta && entry.targetName && (
-                            <span
-                              className={`shrink-0 rounded-md px-1.5 py-0.5 font-mono text-xs font-semibold tabular-nums ${
-                                (entry.deltaAffinity ?? 0) > 0
-                                  ? 'bg-emerald-500/18 text-emerald-300'
-                                  : 'bg-rose-500/18 text-rose-300'
-                              }`}
-                            >
-                              {getShortResidentName(entry.targetName)}{' '}
-                              {(entry.deltaAffinity ?? 0) > 0 ? '+' : ''}
-                              {entry.deltaAffinity}
-                            </span>
-                          )}
+                          <div className="flex shrink-0 items-center gap-1.5">
+                            {isWhisper && entry.speech && (
+                              <button
+                                type="button"
+                                data-testid="leak-trigger-btn"
+                                onClick={() =>
+                                  setOpenLeakEntryId(
+                                    leakPickerOpen ? null : entry.id,
+                                  )
+                                }
+                                title="Vazar este segredo no Alto-Falante"
+                                className={`inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 text-xs font-semibold transition-colors ${
+                                  leakPickerOpen
+                                    ? 'border-amber-400/60 bg-amber-500/25 text-amber-100'
+                                    : 'border-violet-300/25 bg-white/[0.07] text-violet-100 hover:border-amber-400/50 hover:text-amber-200'
+                                }`}
+                              >
+                                <Radio className="h-3.5 w-3.5" />
+                                Vazar
+                              </button>
+                            )}
+                            {hasAffinityDelta && entry.targetName && (
+                              <span
+                                className={`shrink-0 rounded-md px-1.5 py-0.5 font-mono text-xs font-semibold tabular-nums ${
+                                  (entry.deltaAffinity ?? 0) > 0
+                                    ? 'bg-emerald-500/18 text-emerald-300'
+                                    : 'bg-rose-500/18 text-rose-300'
+                                }`}
+                              >
+                                {getShortResidentName(entry.targetName)}{' '}
+                                {(entry.deltaAffinity ?? 0) > 0 ? '+' : ''}
+                                {entry.deltaAffinity}
+                              </span>
+                            )}
+                          </div>
                         </div>
 
                         {/* Highlighted 14px Speech */}
@@ -998,6 +1241,38 @@ export function HUD({
                           >
                             “{entry.speech}”
                           </p>
+                        )}
+
+                        {isWhisper && leakPickerOpen && entry.speech && (
+                          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-400/35 bg-[#080d18]/80 px-3 py-2 text-xs">
+                            <span className="font-medium text-amber-200">
+                              Tocar no Alto-Falante:
+                            </span>
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                data-testid="leak-named-btn"
+                                onClick={() => {
+                                  onLeakEntry(entry, false);
+                                  setOpenLeakEntryId(null);
+                                }}
+                                className="rounded-lg bg-[#f59e0b] px-2.5 py-1 text-xs font-semibold text-[#0b101d] hover:bg-[#fbbf24]"
+                              >
+                                Com nome
+                              </button>
+                              <button
+                                type="button"
+                                data-testid="leak-anon-btn"
+                                onClick={() => {
+                                  onLeakEntry(entry, true);
+                                  setOpenLeakEntryId(null);
+                                }}
+                                className="rounded-lg border border-white/15 bg-white/[0.08] px-2.5 py-1 text-xs font-semibold text-[#f8f6f0] hover:bg-white/[0.15]"
+                              >
+                                Anônimo
+                              </button>
+                            </div>
+                          </div>
                         )}
 
                         {showThoughts && entry.thought && (
@@ -1020,7 +1295,7 @@ export function HUD({
           {/* TAB 2: MORADOR INSPECTOR */}
           {activeTab === 'morador' && selectedResident && (
             <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
-              {/* Compact 10-resident switcher (no name truncation) */}
+              {/* Compact 10-resident switcher (no name truncation, dims eliminated cast) */}
               <div className="flex flex-wrap gap-1.5 border-b border-white/10 bg-[#080d18]/55 p-3">
                 {house.residents.map((r) => {
                   const active = r.id === selectedResident.id;
@@ -1031,12 +1306,16 @@ export function HUD({
                       onClick={() => onSelectResident(r.id)}
                       className={`flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs whitespace-nowrap transition-colors ${
                         active
-                          ? 'bg-[#f59e0b] font-semibold text-[#0b101d]'
-                          : 'bg-white/[0.05] text-[#d6dbe6] hover:bg-white/[0.12]'
+                          ? r.eliminated
+                            ? 'bg-rose-500/35 font-semibold text-rose-100 ring-1 ring-rose-400/50'
+                            : 'bg-[#f59e0b] font-semibold text-[#0b101d]'
+                          : r.eliminated
+                            ? 'bg-white/[0.025] text-[#6d778c] line-through hover:bg-white/[0.06]'
+                            : 'bg-white/[0.05] text-[#d6dbe6] hover:bg-white/[0.12]'
                       }`}
                     >
                       <span
-                        className="h-2 w-2 shrink-0 rounded-full"
+                        className={`h-2 w-2 shrink-0 rounded-full ${r.eliminated ? 'opacity-40' : ''}`}
                         style={{ backgroundColor: r.appearance.shirtColor }}
                       />
                       <span>{getShortResidentName(r.nickname)}</span>
@@ -1049,15 +1328,21 @@ export function HUD({
                 {/* Header */}
                 <div className="flex items-start justify-between gap-3">
                   <div className="min-w-0">
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <span
-                        className="h-3.5 w-3.5 shrink-0 rounded-full ring-2 ring-white/20"
+                        className={`h-3.5 w-3.5 shrink-0 rounded-full ring-2 ring-white/20 ${
+                          selectedResident.eliminated ? 'opacity-45' : ''
+                        }`}
                         style={{
                           backgroundColor: selectedResident.appearance.shirtColor,
                         }}
                       />
                       <h2
-                        className="truncate text-[17px] font-bold text-[#f8f6f0]"
+                        className={`truncate text-[17px] font-bold ${
+                          selectedResident.eliminated
+                            ? 'text-[#9aa4b8] line-through'
+                            : 'text-[#f8f6f0]'
+                        }`}
                         style={{ fontFamily: 'var(--font-display)' }}
                       >
                         {selectedResident.name}
@@ -1065,8 +1350,19 @@ export function HUD({
                     </div>
                     <p className="mt-1 text-xs text-[#a5b0c6]">
                       {selectedResident.age} anos · {selectedResident.profession} ·{' '}
-                      {ROOMS[selectedResident.roomId].name}
+                      {selectedResident.eliminated
+                        ? `Eliminado no T${selectedResident.eliminatedTurn ?? house.turn}`
+                        : ROOMS[selectedResident.roomId].name}
                     </p>
+                    {selectedResident.lockedTurnsRemaining > 0 &&
+                      selectedResident.lockedRoomId &&
+                      !selectedResident.eliminated && (
+                        <span className="mt-2 inline-flex items-center gap-1.5 rounded-lg border border-amber-400/40 bg-amber-500/15 px-2.5 py-1 text-xs font-semibold text-amber-200">
+                          <KeyRound className="h-3.5 w-3.5" />
+                          Trancado em {ROOMS[selectedResident.lockedRoomId].shortName} (
+                          {selectedResident.lockedTurnsRemaining}T)
+                        </span>
+                      )}
                   </div>
 
                   <button
@@ -1079,15 +1375,23 @@ export function HUD({
                   </button>
                 </div>
 
-                {/* Prominent Confessional CTA */}
-                <button
-                  type="button"
-                  onClick={() => onOpenConfessional(selectedResident.id)}
-                  className="flex w-full items-center justify-center gap-2 rounded-xl border border-amber-400/45 bg-[#f59e0b]/18 px-4 py-2.5 text-sm font-semibold text-[#fde68a] shadow-[inset_0_1px_0_rgba(255,255,255,0.12)] transition-colors hover:bg-[#f59e0b]/28"
-                >
-                  <Mic className="h-[18px] w-[18px] text-[#f59e0b]" />
-                  Chamar ao Confessionário
-                </button>
+                {/* Prominent Confessional CTA (disabled/replaced when eliminated) */}
+                {selectedResident.eliminated ? (
+                  <div className="flex items-center justify-center gap-2 rounded-xl border border-rose-400/30 bg-rose-950/35 px-4 py-2.5 text-xs font-semibold text-rose-200">
+                    <UserX className="h-4 w-4 text-rose-400" />
+                    Eliminado da casa no Turno{' '}
+                    {selectedResident.eliminatedTurn ?? house.turn}
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => onOpenConfessional(selectedResident.id)}
+                    className="flex w-full items-center justify-center gap-2 rounded-xl border border-amber-400/45 bg-[#f59e0b]/18 px-4 py-2.5 text-sm font-semibold text-[#fde68a] shadow-[inset_0_1px_0_rgba(255,255,255,0.12)] transition-colors hover:bg-[#f59e0b]/28"
+                  >
+                    <Mic className="h-[18px] w-[18px] text-[#f59e0b]" />
+                    Chamar ao Confessionário
+                  </button>
+                )}
 
                 {/* Taller Scannable Needs Bars with Lucide Icons */}
                 <section className="space-y-3 rounded-2xl border border-white/10 bg-[#080d18]/65 p-4">
@@ -1227,13 +1531,21 @@ export function HUD({
                             key={other.id}
                             type="button"
                             onClick={() => onSelectResident(other.id)}
-                            className="flex w-full items-center gap-2.5 rounded-xl px-2 py-1.5 text-left text-xs transition-colors hover:bg-white/[0.06]"
+                            className={`flex w-full items-center gap-2.5 rounded-xl px-2 py-1.5 text-left text-xs transition-colors hover:bg-white/[0.06] ${
+                              other.eliminated ? 'opacity-50' : ''
+                            }`}
                           >
                             <span
                               className="h-2.5 w-2.5 shrink-0 rounded-full"
                               style={{ backgroundColor: other.appearance.shirtColor }}
                             />
-                            <span className="w-24 truncate font-medium text-[#e8edf6]">
+                            <span
+                              className={`w-24 truncate font-medium ${
+                                other.eliminated
+                                  ? 'text-[#8e99b0] line-through'
+                                  : 'text-[#e8edf6]'
+                              }`}
+                            >
                               {other.nickname}
                             </span>
                             <div className="flex flex-1 items-center">
@@ -1334,19 +1646,172 @@ export function HUD({
 
                   <button
                     type="button"
-                    onClick={() =>
-                      onTriggerDirectorEvent(
-                        'votacao',
-                        'Votação de Confiança',
-                        'Atenção: hoje à noite todos terão que indicar quem menos merece confiança na casa. Conversem bem.',
-                      )
-                    }
-                    className="flex flex-col items-start gap-2.5 rounded-2xl border border-white/10 bg-white/[0.045] p-3.5 text-left text-xs font-semibold text-[#f8f6f0] transition-colors hover:border-rose-400/45 hover:bg-rose-500/10"
+                    data-testid="director-vote-btn"
+                    disabled={activeResidents.length < 2}
+                    onClick={onStartVote}
+                    className="flex flex-col items-start gap-2 rounded-2xl border border-rose-400/35 bg-rose-500/12 p-3.5 text-left text-xs font-semibold text-[#f8f6f0] transition-colors hover:border-rose-400/65 hover:bg-rose-500/20 disabled:cursor-not-allowed disabled:opacity-45"
                   >
-                    <Vote className="h-[18px] w-[18px] text-rose-400" />
-                    <span>Votação</span>
+                    <div className="flex w-full items-center justify-between">
+                      <Vote className="h-[18px] w-[18px] text-rose-400" />
+                      <span className="font-mono text-[11px] font-semibold text-rose-300 tabular-nums">
+                        {activeResidents.length} ativos
+                      </span>
+                    </div>
+                    <span>Votação Secreta</span>
                   </button>
                 </div>
+              </section>
+
+              {/* Fogo no Parquinho — 3 Provocações 1-Clique */}
+              <section className="space-y-3 border-t border-white/10 pt-4">
+                <div className="flex items-center justify-between">
+                  <h2
+                    className="inline-flex items-center gap-2 text-[15px] font-semibold text-[#f8f6f0]"
+                    style={{ fontFamily: 'var(--font-display)' }}
+                  >
+                    <Flame className="h-4 w-4 text-[#f59e0b]" />
+                    Fogo no Parquinho
+                  </h2>
+                  <span className="font-mono text-xs text-[#9aa4b8]">
+                    Provocações
+                  </span>
+                </div>
+
+                {/* 1. Banquete para 1 */}
+                <div className="space-y-2 rounded-2xl border border-white/10 bg-white/[0.035] p-3">
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <span className="inline-flex items-center gap-1.5 font-semibold text-[#f8f6f0]">
+                      <UtensilsCrossed className="h-4 w-4 text-amber-400" />
+                      Banquete para 1
+                    </span>
+                    <span className="text-[#9aa4b8]">+Inveja na casa</span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <div className="relative flex min-w-0 flex-1 items-center">
+                      <select
+                        aria-label="Escolher morador para o banquete"
+                        value={resolvedBanquetId}
+                        onChange={(e) => setBanquetTargetId(e.target.value)}
+                        className="h-8 w-full cursor-pointer appearance-none rounded-xl border border-white/12 bg-[#080d18]/85 bg-none pr-8 pl-3 text-xs text-[#f8f6f0] [-moz-appearance:none] [-webkit-appearance:none] focus:border-[#f59e0b] focus:outline-none"
+                      >
+                        {activeResidents.map((r) => (
+                          <option key={r.id} value={r.id}>
+                            {r.nickname}
+                          </option>
+                        ))}
+                      </select>
+                      <ChevronDown className="pointer-events-none absolute right-2.5 h-4 w-4 text-[#9aa4b8]" />
+                    </div>
+                    <button
+                      type="button"
+                      data-testid="director-banquet-btn"
+                      disabled={!resolvedBanquetId}
+                      onClick={() => onBanquetForOne(resolvedBanquetId)}
+                      className="shrink-0 rounded-xl bg-[#f59e0b] px-3 py-1.5 text-xs font-semibold text-[#0b101d] transition-colors hover:bg-[#fbbf24] disabled:opacity-45"
+                    >
+                      Servir
+                    </button>
+                  </div>
+                </div>
+
+                {/* 2. Trancar Dupla */}
+                <div className="space-y-2 rounded-2xl border border-white/10 bg-white/[0.035] p-3">
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <span className="inline-flex items-center gap-1.5 font-semibold text-[#f8f6f0]">
+                      <KeyRound className="h-4 w-4 text-violet-300" />
+                      Trancar Dupla
+                    </span>
+                    <span className="text-[#9aa4b8]">2 momentos</span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div className="relative flex items-center">
+                      <select
+                        aria-label="Primeiro morador para trancar"
+                        value={resolvedLockAId}
+                        onChange={(e) => setLockResidentAId(e.target.value)}
+                        className="h-8 w-full cursor-pointer appearance-none rounded-xl border border-white/12 bg-[#080d18]/85 bg-none pr-7 pl-2.5 text-xs text-[#f8f6f0] [-moz-appearance:none] [-webkit-appearance:none] focus:border-[#f59e0b] focus:outline-none"
+                      >
+                        {activeResidents.map((r) => (
+                          <option key={r.id} value={r.id}>
+                            {getShortResidentName(r.nickname)}
+                          </option>
+                        ))}
+                      </select>
+                      <ChevronDown className="pointer-events-none absolute right-2 h-4 w-4 text-[#9aa4b8]" />
+                    </div>
+                    <div className="relative flex items-center">
+                      <select
+                        aria-label="Segundo morador para trancar"
+                        value={resolvedLockBId}
+                        onChange={(e) => setLockResidentBId(e.target.value)}
+                        className="h-8 w-full cursor-pointer appearance-none rounded-xl border border-white/12 bg-[#080d18]/85 bg-none pr-7 pl-2.5 text-xs text-[#f8f6f0] [-moz-appearance:none] [-webkit-appearance:none] focus:border-[#f59e0b] focus:outline-none"
+                      >
+                        {activeResidents
+                          .filter((r) => r.id !== resolvedLockAId)
+                          .map((r) => (
+                            <option key={r.id} value={r.id}>
+                              {getShortResidentName(r.nickname)}
+                            </option>
+                          ))}
+                      </select>
+                      <ChevronDown className="pointer-events-none absolute right-2 h-4 w-4 text-[#9aa4b8]" />
+                    </div>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1 rounded-xl border border-white/10 bg-[#080d18]/80 p-0.5 text-xs">
+                      {(
+                        [
+                          { id: 'quarto_a', label: 'Quarto A' },
+                          { id: 'sala_aviso', label: 'Aviso' },
+                        ] as const
+                      ).map((rm) => (
+                        <button
+                          key={rm.id}
+                          type="button"
+                          onClick={() => setLockRoomId(rm.id)}
+                          className={`rounded-lg px-2.5 py-1 text-xs font-medium transition-colors ${
+                            lockRoomId === rm.id
+                              ? 'bg-white/15 text-[#f8f6f0]'
+                              : 'text-[#9aa4b8] hover:text-white'
+                          }`}
+                        >
+                          {rm.label}
+                        </button>
+                      ))}
+                    </div>
+                    <button
+                      type="button"
+                      data-testid="director-lock-btn"
+                      disabled={
+                        !resolvedLockAId ||
+                        !resolvedLockBId ||
+                        resolvedLockAId === resolvedLockBId
+                      }
+                      onClick={() =>
+                        onLockDuo(resolvedLockAId, resolvedLockBId, lockRoomId)
+                      }
+                      className="shrink-0 rounded-xl border border-violet-400/45 bg-violet-500/20 px-3 py-1.5 text-xs font-semibold text-violet-100 transition-colors hover:bg-violet-500/30 disabled:opacity-45"
+                    >
+                      Trancar
+                    </button>
+                  </div>
+                </div>
+
+                {/* 3. Soltar Pista */}
+                <button
+                  type="button"
+                  data-testid="director-clue-btn"
+                  onClick={onDropSecretClue}
+                  className="flex w-full items-center justify-between gap-2 rounded-2xl border border-amber-400/30 bg-amber-500/10 px-3.5 py-3 text-left text-xs font-semibold text-amber-100 transition-colors hover:border-amber-400/55 hover:bg-amber-500/18"
+                >
+                  <span className="inline-flex items-center gap-2">
+                    <Search className="h-4 w-4 text-[#fbbf24]" />
+                    Soltar Pista de Segredo
+                  </span>
+                  <span className="font-mono text-xs text-amber-300 tabular-nums">
+                    {remainingCluesCount}/{HOUSE_SECRET_CLUES.length}
+                  </span>
+                </button>
               </section>
 
               {/* Custom Free-text Announcement */}

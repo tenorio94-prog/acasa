@@ -1,6 +1,7 @@
-import { ArrowUpRight, Flame, Handshake, Lock } from 'lucide-react';
+import { ArrowUpRight, Crosshair, Flame, Handshake, Heart, Lock, Users } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { getShortResidentName } from '../simulation/broadcast';
+import { computeHouseThermometer } from '../simulation/rules';
 import type { FeedEntry, ResidentState } from '../simulation/types';
 
 interface RelationshipWebProps {
@@ -68,6 +69,7 @@ export function RelationshipWeb({
       for (let j = i + 1; j < residents.length; j++) {
         const ra = residents[i];
         const rb = residents[j];
+        if (ra.eliminated || rb.eliminated) continue;
         const pairKey = [ra.id, rb.id].sort().join('::');
         if (seenPairs.has(pairKey)) continue;
         seenPairs.add(pairKey);
@@ -145,6 +147,11 @@ export function RelationshipWeb({
     };
   }, [focusedResident, residents, edges]);
 
+  const thermometer = useMemo(
+    () => computeHouseThermometer(residents),
+    [residents],
+  );
+
   return (
     <div className="flex flex-1 flex-col gap-3.5 overflow-y-auto p-4">
       <div className="flex items-center justify-between">
@@ -168,6 +175,79 @@ export function RelationshipWeb({
             Ver todos
           </button>
         )}
+      </div>
+
+      {/* Termômetro da Casa (3 local zero-API indicators across active residents) */}
+      <div className="grid grid-cols-3 gap-2">
+        <button
+          type="button"
+          onClick={() =>
+            thermometer.mostLoved && setFocusedId(thermometer.mostLoved.resident.id)
+          }
+          className="rounded-xl border border-emerald-400/22 bg-emerald-950/25 p-2.5 text-left transition-colors hover:bg-emerald-950/40"
+        >
+          <div className="flex items-center gap-1 text-xs font-medium text-emerald-300">
+            <Heart className="h-3.5 w-3.5 shrink-0" />
+            <span className="truncate">Querido(a)</span>
+          </div>
+          <div className="mt-1 truncate text-xs font-semibold text-[#f8f6f0]">
+            {thermometer.mostLoved
+              ? getShortResidentName(thermometer.mostLoved.resident.nickname)
+              : '—'}
+          </div>
+          <div className="font-mono text-xs text-emerald-300 tabular-nums">
+            {thermometer.mostLoved
+              ? `${thermometer.mostLoved.score >= 0 ? '+' : ''}${thermometer.mostLoved.score}`
+              : '—'}
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() =>
+            thermometer.houseTarget &&
+            setFocusedId(thermometer.houseTarget.resident.id)
+          }
+          className="rounded-xl border border-rose-400/22 bg-rose-950/25 p-2.5 text-left transition-colors hover:bg-rose-950/40"
+        >
+          <div className="flex items-center gap-1 text-xs font-medium text-rose-300">
+            <Crosshair className="h-3.5 w-3.5 shrink-0" />
+            <span className="truncate">Alvo</span>
+          </div>
+          <div className="mt-1 truncate text-xs font-semibold text-[#f8f6f0]">
+            {thermometer.houseTarget
+              ? getShortResidentName(thermometer.houseTarget.resident.nickname)
+              : '—'}
+          </div>
+          <div className="font-mono text-xs text-rose-300 tabular-nums">
+            {thermometer.houseTarget
+              ? `${thermometer.houseTarget.score >= 0 ? '+' : ''}${thermometer.houseTarget.score}`
+              : '—'}
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() =>
+            thermometer.topDuo && setFocusedId(thermometer.topDuo.a.id)
+          }
+          className="rounded-xl border border-amber-400/22 bg-amber-950/25 p-2.5 text-left transition-colors hover:bg-amber-950/40"
+        >
+          <div className="flex items-center gap-1 text-xs font-medium text-amber-300">
+            <Users className="h-3.5 w-3.5 shrink-0" />
+            <span className="truncate">Dupla</span>
+          </div>
+          <div className="mt-1 truncate text-xs font-semibold text-[#f8f6f0]">
+            {thermometer.topDuo
+              ? `${getShortResidentName(thermometer.topDuo.a.nickname)} & ${getShortResidentName(thermometer.topDuo.b.nickname)}`
+              : '—'}
+          </div>
+          <div className="font-mono text-xs text-amber-300 tabular-nums">
+            {thermometer.topDuo
+              ? `${thermometer.topDuo.score >= 0 ? '+' : ''}${thermometer.topDuo.score}`
+              : '—'}
+          </div>
+        </button>
       </div>
 
       {/* Interactive Circular SVG Web */}
@@ -262,7 +342,13 @@ export function RelationshipWeb({
                   }
                 }}
                 className="cursor-pointer outline-none"
-                style={{ opacity: isConnected ? 1 : 0.34 }}
+                style={{
+                  opacity: node.resident.eliminated
+                    ? 0.28
+                    : isConnected
+                      ? 1
+                      : 0.34,
+                }}
               >
                 {isFocused && (
                   <circle
@@ -280,22 +366,40 @@ export function RelationshipWeb({
                   cy={node.y}
                   r={12}
                   fill="#0d1424"
-                  stroke={isFocused ? '#f59e0b' : 'rgba(255,255,255,0.28)'}
+                  stroke={
+                    node.resident.eliminated
+                      ? 'rgba(251,113,133,0.45)'
+                      : isFocused
+                        ? '#f59e0b'
+                        : 'rgba(255,255,255,0.28)'
+                  }
                   strokeWidth={isFocused ? 2.2 : 1.4}
+                  strokeDasharray={node.resident.eliminated ? '3 2' : undefined}
                 />
                 <circle
                   cx={node.x}
                   cy={node.y}
                   r={7.5}
-                  fill={node.resident.appearance.shirtColor}
+                  fill={
+                    node.resident.eliminated
+                      ? '#475569'
+                      : node.resident.appearance.shirtColor
+                  }
                 />
                 <text
                   x={node.lx}
                   y={node.ly + 4}
                   textAnchor="middle"
-                  fill={isFocused ? '#fde68a' : '#e6ebf4'}
+                  fill={
+                    node.resident.eliminated
+                      ? '#94a3b8'
+                      : isFocused
+                        ? '#fde68a'
+                        : '#e6ebf4'
+                  }
                   fontSize="12"
                   fontWeight={isFocused ? '700' : '600'}
+                  textDecoration={node.resident.eliminated ? 'line-through' : undefined}
                   style={{ fontFamily: 'var(--font-sans)' }}
                 >
                   {node.shortName}
@@ -333,6 +437,11 @@ export function RelationshipWeb({
               />
               <h3 className="truncate text-[15px] font-semibold text-[#f8f6f0]">
                 {focusedResident.nickname}
+                {focusedResident.eliminated && (
+                  <span className="ml-2 rounded-md bg-rose-500/20 px-1.5 py-0.5 text-xs font-medium text-rose-300">
+                    Eliminado
+                  </span>
+                )}
               </h3>
             </div>
             <button

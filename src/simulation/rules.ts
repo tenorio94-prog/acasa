@@ -16,6 +16,8 @@ import type {
   ResidentState,
   ResidentTurnDecision,
   RoomId,
+  VoteBallot,
+  VoteSessionResult,
 } from './types';
 
 export const TURNS_PER_PHASE = 4;
@@ -127,6 +129,7 @@ export function createInitialHouseState(): HouseState {
     powerOutageTurns: 0,
     activeAnnouncement: null,
     lastManualEventTurn: 0,
+    usedClueIds: [],
     residents,
     feed: initialFeed,
     apiCallCount: 0,
@@ -134,6 +137,10 @@ export function createInitialHouseState(): HouseState {
     model: 'gemini-3.5-flash-lite',
     hybridDelayMs: 900,
   };
+}
+
+export function getActiveResidents(residents: ResidentState[]): ResidentState[] {
+  return residents.filter((r) => !r.eliminated);
 }
 
 /**
@@ -175,7 +182,10 @@ export function getPerceivedNeighbors(
   resident: ResidentState,
   allResidents: ResidentState[],
 ): ResidentState[] {
-  return allResidents.filter((other) => canPerceive(resident, other, 'falar'));
+  if (resident.eliminated) return [];
+  return allResidents.filter(
+    (other) => !other.eliminated && canPerceive(resident, other, 'falar'),
+  );
 }
 
 export function buildResidentPerceptionSummary(
@@ -186,7 +196,12 @@ export function buildResidentPerceptionSummary(
     'day' | 'phase' | 'foodStock' | 'powerOutageTurns' | 'activeAnnouncement'
   >,
 ) {
-  const nearby = getPerceivedNeighbors(resident, allResidents).map((other) => ({
+  const activeResidents = getActiveResidents(allResidents);
+  const eliminatedNames = allResidents
+    .filter((r) => r.eliminated)
+    .map((r) => r.nickname);
+
+  const nearby = getPerceivedNeighbors(resident, activeResidents).map((other) => ({
     id: other.id,
     nome: other.nickname,
     comodo: ROOMS[other.roomId].name,
@@ -201,7 +216,7 @@ export function buildResidentPerceptionSummary(
   }));
 
   const occupiedBedIds = new Set(
-    allResidents
+    activeResidents
       .filter((r) => r.occupyingBedId)
       .map((r) => r.occupyingBedId as string),
   );
@@ -209,6 +224,8 @@ export function buildResidentPerceptionSummary(
 
   const recentSpeeches = (resident.recentSpeeches ?? []).slice(-3);
   const turnsInSameRoom = resident.turnsInSameRoom ?? 0;
+  const isLocked =
+    Boolean(resident.lockedRoomId) && (resident.lockedTurnsRemaining ?? 0) > 0;
 
   return {
     id: resident.id,
@@ -222,8 +239,11 @@ export function buildResidentPerceptionSummary(
       posicao_atual: resident.position,
       comodo_atual: ROOMS[resident.roomId].name,
       turnos_seguidos_no_mesmo_comodo: turnsInSameRoom,
+      trancado_no_comodo: isLocked
+        ? `Você está trancado em ${ROOMS[resident.lockedRoomId!].name} por mais ${resident.lockedTurnsRemaining} momento(s) — NÃO pode sair daqui agora; converse ou confronte quem está com você.`
+        : null,
       incentivo_circulacao:
-        turnsInSameRoom >= 2
+        !isLocked && turnsInSameRoom >= 2
           ? 'Você já ficou tempo demais neste cômodo. Mova-se para OUTRO cômodo da casa agora e interaja com pessoas diferentes.'
           : null,
       estado: {
@@ -240,6 +260,8 @@ export function buildResidentPerceptionSummary(
       situacao_casa: {
         dia: house.day,
         periodo: getPhaseLabel(house.phase),
+        moradores_na_casa: activeResidents.length,
+        moradores_eliminados: eliminatedNames,
         comida_na_geladeira: house.foodStock,
         camas_livres: freeBedsCount,
         total_camas: BEDS.length,
@@ -267,20 +289,26 @@ export function validateAndNormalizeDecisions(
   residents: ResidentState[],
 ): ResidentTurnDecision[] {
   const list = Array.isArray(rawDecisions) ? rawDecisions : [];
-  const residentIds = new Set(residents.map((r) => r.id));
+  const activeResidents = getActiveResidents(residents);
+  const activeResidentIds = new Set(activeResidents.map((r) => r.id));
   const decisionById = new Map<string, Record<string, unknown>>();
 
   for (const item of list) {
     if (item && typeof item === 'object' && typeof (item as { id?: unknown }).id === 'string') {
       const id = (item as { id: string }).id;
-      if (residentIds.has(id)) {
+      if (activeResidentIds.has(id)) {
         decisionById.set(id, item as Record<string, unknown>);
       }
     }
   }
 
-  return residents.map((resident) => {
+  return activeResidents.map((resident) => {
     const raw = decisionById.get(resident.id);
+    const lockedRoom =
+      resident.lockedTurnsRemaining > 0 && resident.lockedRoomId
+        ? resident.lockedRoomId
+        : null;
+
     if (!raw) {
       return {
         id: resident.id,
@@ -295,9 +323,12 @@ export function validateAndNormalizeDecisions(
     }
 
     const rawAction = String(raw.acao ?? 'interagir').toLowerCase() as ResidentActionType;
-    const acao: ResidentActionType = VALID_ACTIONS.includes(rawAction)
+    let acao: ResidentActionType = VALID_ACTIONS.includes(rawAction)
       ? rawAction
       : 'interagir';
+    if (lockedRoom && (acao === 'comer' || (acao === 'dormir' && lockedRoom !== 'quarto_a'))) {
+      acao = 'falar';
+    }
 
     let rawDest: GridPoint = { ...resident.position };
     if (
@@ -314,11 +345,20 @@ export function validateAndNormalizeDecisions(
       };
     }
 
-    const safeDestino = findNearestWalkableTile(rawDest);
+    let safeDestino = findNearestWalkableTile(rawDest);
+    if (lockedRoom && getRoomAt(safeDestino.x, safeDestino.z) !== lockedRoom) {
+      const lockedTiles = getRoomWalkableTiles(lockedRoom);
+      safeDestino =
+        lockedTiles.find(
+          (t) => t.x === resident.position.x && t.z === resident.position.z,
+        ) ??
+        lockedTiles[0] ??
+        safeDestino;
+    }
 
     const rawTarget =
       typeof raw.alvo_id === 'string' &&
-      residentIds.has(raw.alvo_id) &&
+      activeResidentIds.has(raw.alvo_id) &&
       raw.alvo_id !== resident.id
         ? raw.alvo_id
         : null;
@@ -360,15 +400,16 @@ export function selectSpotlightResidents(
   turn: number,
   limit = 3,
 ): string[] {
-  const scored = residents.map((r, idx) => {
+  const active = getActiveResidents(residents);
+  const scored = active.map((r, idx) => {
     let score = 0;
+    if (r.lockedTurnsRemaining > 0) score += 30;
     if (r.hunger >= 60) score += 24;
     if (r.energy <= 38) score += 22;
     if (r.mood <= 45) score += 18;
-    const nearbyCount = getPerceivedNeighbors(r, residents).length;
+    const nearbyCount = getPerceivedNeighbors(r, active).length;
     score += nearbyCount * 8;
-    // Rotate attention naturally so everyone gets spotlight turns
-    score += ((idx + turn * 3) % residents.length) * 2.5;
+    score += ((idx + turn * 3) % Math.max(1, active.length)) * 2.5;
     return { id: r.id, score };
   });
   scored.sort((a, b) => b.score - a.score);
@@ -383,21 +424,50 @@ export function generateOfflineDecisions(
   house: HouseState,
   subsetIds?: Set<string>,
 ): ResidentTurnDecision[] {
+  const activeResidents = getActiveResidents(house.residents);
   const fridgeTile = FURNITURE.find((f) => f.id === 'fridge')!.interactTile;
   const speakerTile = FURNITURE.find((f) => f.id === 'speaker_pedestal')!.interactTile;
   const occupiedBeds = new Set(
-    house.residents.filter((r) => r.occupyingBedId).map((r) => r.occupyingBedId!),
+    activeResidents.filter((r) => r.occupyingBedId).map((r) => r.occupyingBedId!),
   );
 
   const decisions: ResidentTurnDecision[] = [];
 
-  for (let idx = 0; idx < house.residents.length; idx++) {
-    const r = house.residents[idx];
+  for (let idx = 0; idx < activeResidents.length; idx++) {
+    const r = activeResidents[idx];
     if (subsetIds && !subsetIds.has(r.id)) continue;
 
     const seed = house.turn * 31 + idx * 17;
-    const neighbors = getPerceivedNeighbors(r, house.residents);
+    const neighbors = getPerceivedNeighbors(r, activeResidents);
     const closestNeighbor = neighbors[seed % Math.max(1, neighbors.length)] ?? null;
+
+    // 0. Locked duo in a room — MUST stay in lockedRoomId and confront/talk with room partner
+    if (r.lockedTurnsRemaining > 0 && r.lockedRoomId) {
+      const partner = activeResidents.find(
+        (other) => other.id !== r.id && other.roomId === r.lockedRoomId,
+      );
+      const aff = partner ? r.affinities[partner.id] ?? 0 : 0;
+      const lockedRoomLabel = ROOMS[r.lockedRoomId].name;
+      decisions.push({
+        id: r.id,
+        acao: aff < 0 ? 'falar' : 'sussurrar',
+        destino: { ...r.position },
+        fala: partner
+          ? aff < 0
+            ? `Já que trancaram a gente em ${lockedRoomLabel}, ${partner.nickname}, bora acertar as contas na cara agora!`
+            : `Aproveitando que ninguém escuta aqui em ${lockedRoomLabel}, ${partner.nickname}, a gente precisa combinar o próximo passo.`
+          : `Ficar trancado aqui em ${lockedRoomLabel} está me deixando no limite!`,
+        pensamento_interno: partner
+          ? `Estar trancado com ${partner.nickname} aqui dentro vai definir de que lado cada um está.`
+          : 'Quem fechou essa porta quer ver a gente perder a paciência.',
+        alvo_id: partner?.id ?? null,
+        delta_afinidade: partner ? (aff < 0 ? -6 : 6) : 0,
+        resumo_memoria: partner
+          ? `Ficou trancado com ${partner.nickname} em ${lockedRoomLabel}.`
+          : r.longMemory,
+      });
+      continue;
+    }
 
     // 1. Urgent sleep need (energy < 45 or night time)
     if (r.energy < 45 || (house.phase === 'noite' && r.energy <= 62)) {
@@ -810,6 +880,7 @@ export function applyTurnDecisions(
 
   // Preserve residents who keep sleeping in their current bed
   for (const r of prevState.residents) {
+    if (r.eliminated) continue;
     const d = decisionMap.get(r.id);
     if (d?.acao === 'dormir' && r.occupyingBedId) {
       bedOccupants.set(r.occupyingBedId, r.id);
@@ -818,7 +889,32 @@ export function applyTurnDecisions(
 
   const extraEvents: FeedEntry[] = [];
   const nextResidents: ResidentState[] = prevState.residents.map((resident) => {
-    const decision = decisionMap.get(resident.id)!;
+    if (resident.eliminated) {
+      return {
+        ...resident,
+        currentSpeech: '',
+        occupyingBedId: null,
+        lockedRoomId: null,
+        lockedTurnsRemaining: 0,
+      };
+    }
+
+    const decision = decisionMap.get(resident.id) ?? {
+      id: resident.id,
+      acao: 'interagir' as const,
+      destino: { ...resident.position },
+      fala: '',
+      pensamento_interno: 'Observando a casa.',
+      alvo_id: null,
+      delta_afinidade: 0,
+      resumo_memoria: resident.longMemory,
+    };
+
+    const lockedRoom =
+      resident.lockedTurnsRemaining > 0 && resident.lockedRoomId
+        ? resident.lockedRoomId
+        : null;
+
     const isStayingInBed =
       decision.acao === 'dormir' &&
       resident.occupyingBedId &&
@@ -838,11 +934,14 @@ export function applyTurnDecisions(
       mood -= 3;
     }
 
-    // Resolve sleeping & 8-bed contention
-    if (action === 'dormir') {
+    // Resolve sleeping & 8-bed contention (blocked if locked in a non-bedroom)
+    if (action === 'dormir' && (!lockedRoom || lockedRoom === 'quarto_a')) {
       if (!occupyingBedId) {
-        // Find nearest bed to chosen destination (or current position)
-        const sortedBeds = [...BEDS].sort(
+        const availableBeds =
+          lockedRoom === 'quarto_a'
+            ? BEDS.filter((b) => b.roomId === 'quarto_a')
+            : BEDS;
+        const sortedBeds = [...availableBeds].sort(
           (a, b) =>
             manhattanDistance(a.interactTile, targetDest) -
             manhattanDistance(b.interactTile, targetDest),
@@ -859,7 +958,6 @@ export function applyTurnDecisions(
           bedOccupants.set(freeBed.id, resident.id);
           targetDest = { ...freeBed.interactTile };
         } else {
-          // ALL 8 BEDS ARE TAKEN! Natural conflict!
           occupyingBedId = null;
           mood -= 14;
           action = 'falar';
@@ -885,7 +983,7 @@ export function applyTurnDecisions(
       }
 
       if (occupyingBedId) {
-        energy += 34; // Net +29 energy
+        energy += 34;
         mood += 8;
         shortMemory = appendShortMemory(
           shortMemory,
@@ -894,8 +992,8 @@ export function applyTurnDecisions(
       }
     }
 
-    // Resolve eating from the fridge
-    if (action === 'comer') {
+    // Resolve eating from the fridge (blocked if locked in another room)
+    if (action === 'comer' && !lockedRoom) {
       const fridgeTile = FURNITURE.find((f) => f.id === 'fridge')!.interactTile;
       targetDest = { ...fridgeTile };
       if (foodStock > 0) {
@@ -927,13 +1025,19 @@ export function applyTurnDecisions(
       }
     }
 
-    // Resolve bathroom/social/pool mood boosts
     if (action === 'falar' || action === 'sussurrar') {
       mood += decision.delta_afinidade >= 0 ? 4 : -4;
     }
 
-    // Snap destination to an unoccupied walkable tile near targetDest
-    const safeDest = findNearestWalkableTile(targetDest, reservedTiles);
+    // Enforce locked room boundary strictly
+    let safeDest = findNearestWalkableTile(targetDest, reservedTiles);
+    if (lockedRoom && getRoomAt(safeDest.x, safeDest.z) !== lockedRoom) {
+      const lockedTiles = getRoomWalkableTiles(lockedRoom);
+      safeDest =
+        lockedTiles.find((t) => !reservedTiles.has(`${t.x},${t.z}`)) ??
+        lockedTiles[0] ??
+        resident.position;
+    }
     reservedTiles.add(`${safeDest.x},${safeDest.z}`);
 
     const path = findPathAStar(resident.position, safeDest);
@@ -952,6 +1056,11 @@ export function applyTurnDecisions(
     const nextRecentSpeeches = speech
       ? [...prevSpeeches, speech].slice(-3)
       : prevSpeeches.slice(-3);
+
+    const nextLockedRemaining = lockedRoom
+      ? Math.max(0, resident.lockedTurnsRemaining - 1)
+      : 0;
+    const nextLockedRoomId = nextLockedRemaining > 0 ? lockedRoom : null;
 
     // Apply affinity delta towards target
     const nextAffinities = { ...resident.affinities };
@@ -983,16 +1092,19 @@ export function applyTurnDecisions(
       occupyingBedId,
       recentSpeeches: nextRecentSpeeches,
       turnsInSameRoom: nextTurnsInSameRoom,
+      lockedRoomId: nextLockedRoomId,
+      lockedTurnsRemaining: nextLockedRemaining,
     };
   });
 
-  // Second pass: propagate spatial perception (strictly NEVER leaking `currentThought`!)
+  // Second pass: propagate spatial perception among ACTIVE residents only (NEVER leaking `currentThought`!)
   const residentsWithPerception = nextResidents.map((listener) => {
+    if (listener.eliminated) return listener;
     let mem = [...listener.shortMemory];
     const aff = { ...listener.affinities };
 
     for (const speaker of nextResidents) {
-      if (speaker.id === listener.id) continue;
+      if (speaker.eliminated || speaker.id === listener.id) continue;
       if (!canPerceive(listener, speaker, speaker.currentAction, speaker.lastTargetId)) {
         continue;
       }
@@ -1010,7 +1122,6 @@ export function applyTurnDecisions(
         );
       }
 
-      // Reciprocal subtle affinity adjustment when directly addressed
       if (speaker.lastTargetId === listener.id) {
         const speakerDecision = decisionMap.get(speaker.id);
         if (speakerDecision && speakerDecision.delta_afinidade !== 0) {
@@ -1027,32 +1138,34 @@ export function applyTurnDecisions(
     };
   });
 
-  // Build Feed entries for this turn
+  // Build Feed entries for ACTIVE residents only
   const residentById = new Map(residentsWithPerception.map((r) => [r.id, r]));
-  const turnEntries: FeedEntry[] = residentsWithPerception.map((r) => {
-    const d = decisionMap.get(r.id)!;
-    const target = r.lastTargetId ? residentById.get(r.lastTargetId) : null;
-    return {
-      id: `t${nextTurn}-${r.id}`,
-      turn: nextTurn,
-      day,
-      phase,
-      timestamp: clockLabel,
-      kind: 'resident',
-      residentId: r.id,
-      residentName: r.nickname,
-      residentColor: r.appearance.shirtColor,
-      roomId: r.roomId,
-      action: r.currentAction,
-      speech: r.currentSpeech,
-      thought: r.currentThought,
-      targetId: r.lastTargetId,
-      targetName: target?.nickname ?? null,
-      deltaAffinity: d.delta_afinidade,
-    };
-  });
+  const turnEntries: FeedEntry[] = residentsWithPerception
+    .filter((r) => !r.eliminated)
+    .map((r) => {
+      const d = decisionMap.get(r.id);
+      const target = r.lastTargetId ? residentById.get(r.lastTargetId) : null;
+      return {
+        id: `t${nextTurn}-${r.id}`,
+        turn: nextTurn,
+        day,
+        phase,
+        timestamp: clockLabel,
+        kind: 'resident',
+        residentId: r.id,
+        residentName: r.nickname,
+        residentColor: r.appearance.shirtColor,
+        roomId: r.roomId,
+        action: r.currentAction,
+        speech: r.currentSpeech,
+        thought: r.currentThought,
+        targetId: r.lastTargetId,
+        targetName: target?.nickname ?? null,
+        deltaAffinity: d?.delta_afinidade ?? 0,
+      };
+    });
 
-  let nextFeed = [...extraEvents, ...turnEntries, ...prevState.feed].slice(
+  const nextFeed = [...extraEvents, ...turnEntries, ...prevState.feed].slice(
     0,
     MAX_FEED_ENTRIES,
   );
@@ -1175,19 +1288,22 @@ function applyScheduledEpisodeEvent(
       ? Math.max(state.powerOutageTurns, twist.outageTurns)
       : state.powerOutageTurns;
 
-  const residents = state.residents.map((r) => ({
-    ...r,
-    shortMemory: appendShortMemory(
-      r.shortMemory,
-      `[Alto-Falante da Casa] ${twist.title}: ${twist.message}`,
-    ),
-    mood:
-      twist.type === 'suprimentos'
-        ? clamp(r.mood + 6, 0, 100)
-        : twist.type === 'energia' || twist.type === 'votacao'
-          ? clamp(r.mood - 6, 0, 100)
-          : clamp(r.mood - 3, 0, 100),
-  }));
+  const residents = state.residents.map((r) => {
+    if (r.eliminated) return r;
+    return {
+      ...r,
+      shortMemory: appendShortMemory(
+        r.shortMemory,
+        `[Alto-Falante da Casa] ${twist.title}: ${twist.message}`,
+      ),
+      mood:
+        twist.type === 'suprimentos'
+          ? clamp(r.mood + 6, 0, 100)
+          : twist.type === 'energia' || twist.type === 'votacao'
+            ? clamp(r.mood - 6, 0, 100)
+            : clamp(r.mood - 3, 0, 100),
+    };
+  });
 
   const feedEntry: FeedEntry = {
     id: event.id,
@@ -1237,19 +1353,22 @@ export function applyDirectorEvent(
     powerOutageTurns = 2;
   }
 
-  const residents = prevState.residents.map((r) => ({
-    ...r,
-    shortMemory: appendShortMemory(
-      r.shortMemory,
-      `[Alto-Falante da Casa] ${title}: ${message}`,
-    ),
-    mood:
-      type === 'suprimentos'
-        ? clamp(r.mood + 10, 0, 100)
-        : type === 'energia' || type === 'votacao'
-          ? clamp(r.mood - 8, 0, 100)
-          : r.mood,
-  }));
+  const residents = prevState.residents.map((r) => {
+    if (r.eliminated) return r;
+    return {
+      ...r,
+      shortMemory: appendShortMemory(
+        r.shortMemory,
+        `[Alto-Falante da Casa] ${title}: ${message}`,
+      ),
+      mood:
+        type === 'suprimentos'
+          ? clamp(r.mood + 10, 0, 100)
+          : type === 'energia' || type === 'votacao'
+            ? clamp(r.mood - 8, 0, 100)
+            : r.mood,
+    };
+  });
 
   const feedEntry: FeedEntry = {
     id: event.id,
@@ -1432,4 +1551,688 @@ export function applyConfessionalEntry(
     apiCallCount: prevState.apiCallCount + apiCallsDelta,
     feed: [feedEntry, ...prevState.feed].slice(0, MAX_FEED_ENTRIES),
   };
+}
+
+/**
+ * Helper to detect if a leaked quote explicitly mentions another active resident.
+ */
+function detectMentionedResident(
+  quote: string,
+  authorId: string | undefined,
+  explicitTargetId: string | null | undefined,
+  activeResidents: ResidentState[],
+): ResidentState | null {
+  const lower = quote.toLowerCase();
+  for (const r of activeResidents) {
+    if (r.id === authorId) continue;
+    const shortName = r.nickname.replace(/^(Dona|Seu)\s+/i, '').trim().toLowerCase();
+    const nickLower = r.nickname.toLowerCase();
+    if (
+      (shortName.length >= 3 && new RegExp(`\\b${shortName}\\b`, 'i').test(lower)) ||
+      (nickLower.length >= 3 && lower.includes(nickLower))
+    ) {
+      return r;
+    }
+  }
+  if (explicitTargetId && explicitTargetId !== authorId) {
+    return activeResidents.find((r) => r.id === explicitTargetId) ?? null;
+  }
+  return null;
+}
+
+/**
+ * Vazar no Alto-Falante: broadcasts a Secret or Confessional quote to the entire house
+ * (either named or anonymous), injecting it into every active resident's memory and
+ * triggering an immediate affinity fallout when named against a specific target.
+ */
+export function applyLeakToSpeaker(
+  prevState: HouseState,
+  sourceEntry: FeedEntry,
+  anonymous: boolean,
+): HouseState {
+  const quote = sanitizeInWorldText(sourceEntry.speech ?? '', 210);
+  if (!quote) return prevState;
+
+  const { clockLabel } = getPhaseFromTurn(prevState.turn);
+  const activeResidents = getActiveResidents(prevState.residents);
+  const author = sourceEntry.residentId
+    ? prevState.residents.find((r) => r.id === sourceEntry.residentId) ?? null
+    : null;
+  const sourceName = author?.nickname ?? sourceEntry.residentName ?? 'Morador';
+
+  const broadcastLine = anonymous
+    ? `Alguém disse nesta casa: "${quote}"`
+    : `${sourceName} disse: "${quote}"`;
+
+  const mentionedTarget = detectMentionedResident(
+    quote,
+    author?.id,
+    sourceEntry.targetId,
+    activeResidents,
+  );
+
+  // Named leak exposing criticism/secret about someone triggers immediate affinity drop
+  const applyNamedFallout = Boolean(!anonymous && author && mentionedTarget);
+  const targetAffinityDrop = applyNamedFallout ? -14 : 0;
+
+  const event: DirectorEvent = {
+    id: `leak-${Date.now()}`,
+    turn: prevState.turn,
+    type: 'vazamento',
+    title: anonymous ? 'Vazamento Anônimo no Alto-Falante' : 'Vazamento no Alto-Falante',
+    message: broadcastLine,
+  };
+
+  const residents = prevState.residents.map((r) => {
+    if (r.eliminated) return r;
+
+    let mem = appendShortMemory(
+      r.shortMemory,
+      `[Alto-Falante · Vazamento] ${broadcastLine}`,
+    );
+    const aff = { ...r.affinities };
+    let mood = clamp(r.mood - 6, 0, 100);
+
+    if (author && r.id === author.id) {
+      mood = clamp(r.mood - (anonymous ? 9 : 16), 0, 100);
+      mem = appendShortMemory(
+        mem,
+        anonymous
+          ? 'O alto-falante vazou uma frase sua sem dizer seu nome — o coração disparou.'
+          : 'O alto-falante expôs sua fala com seu nome para a casa inteira!',
+      );
+    }
+
+    if (applyNamedFallout && author && mentionedTarget) {
+      if (r.id === mentionedTarget.id) {
+        aff[author.id] = clamp((aff[author.id] ?? 0) + targetAffinityDrop, -100, 100);
+        mood = clamp(r.mood - 12, 0, 100);
+        mem = appendShortMemory(
+          mem,
+          `Descobriu pelo alto-falante o que ${author.nickname} falou nas suas costas!`,
+        );
+      } else if (r.id === author.id) {
+        aff[mentionedTarget.id] = clamp(
+          (aff[mentionedTarget.id] ?? 0) - 8,
+          -100,
+          100,
+        );
+      }
+    }
+
+    return {
+      ...r,
+      mood,
+      affinities: aff,
+      shortMemory: mem,
+    };
+  });
+
+  const feedEntry: FeedEntry = {
+    id: event.id,
+    turn: prevState.turn,
+    day: prevState.day,
+    phase: prevState.phase,
+    timestamp: clockLabel,
+    kind: 'leak',
+    residentId: author?.id,
+    residentName: anonymous ? 'Anônimo' : sourceName,
+    residentColor: author?.appearance.shirtColor ?? '#f59e0b',
+    roomId: 'sala_aviso',
+    speech: quote,
+    targetId: mentionedTarget?.id ?? null,
+    targetName: mentionedTarget?.nickname ?? null,
+    deltaAffinity: targetAffinityDrop,
+    leakAnonymous: anonymous,
+    leakSourceName: sourceName,
+    eventText: broadcastLine,
+  };
+
+  return {
+    ...prevState,
+    activeAnnouncement: event,
+    lastManualEventTurn: prevState.turn,
+    residents,
+    feed: [feedEntry, ...prevState.feed].slice(0, MAX_FEED_ENTRIES),
+  };
+}
+
+/**
+ * Computes average received affinity of a resident from all other active residents.
+ */
+export function getAverageReceivedAffinity(
+  residentId: string,
+  activeResidents: ResidentState[],
+): number {
+  const others = activeResidents.filter((r) => r.id !== residentId);
+  if (others.length === 0) return 0;
+  const total = others.reduce(
+    (sum, other) => sum + (other.affinities[residentId] ?? 0),
+    0,
+  );
+  return Math.round((total / others.length) * 10) / 10;
+}
+
+/**
+ * Validates raw ballots (from Gemini or Offline), tallies votes, resolves ties
+ * transparently by lowest average affinity among active residents, and returns
+ * a complete VoteSessionResult ready for vote-by-vote reveal.
+ */
+export function resolveVoteSession(
+  house: HouseState,
+  rawBallots: Array<{ voterId?: string; targetId?: string; reason?: string }>,
+  rawFarewell: string | undefined,
+  apiCalls = 0,
+): VoteSessionResult {
+  const active = getActiveResidents(house.residents);
+  const activeIds = new Set(active.map((r) => r.id));
+  const rawByVoter = new Map<string, { targetId?: string; reason?: string }>();
+
+  for (const item of rawBallots) {
+    if (item && typeof item.voterId === 'string' && activeIds.has(item.voterId)) {
+      rawByVoter.set(item.voterId, item);
+    }
+  }
+
+  const ballots: VoteBallot[] = active.map((voter) => {
+    const raw = rawByVoter.get(voter.id);
+    const validTarget =
+      raw?.targetId && activeIds.has(raw.targetId) && raw.targetId !== voter.id
+        ? raw.targetId
+        : null;
+
+    // Fallback: vote for the active resident with lowest affinity
+    const fallbackTarget =
+      active
+        .filter((other) => other.id !== voter.id)
+        .sort(
+          (a, b) =>
+            (voter.affinities[a.id] ?? 0) - (voter.affinities[b.id] ?? 0),
+        )[0]?.id ?? voter.id;
+
+    const targetId = validTarget ?? fallbackTarget;
+    const targetObj = active.find((r) => r.id === targetId);
+    const cleanReason =
+      sanitizeInWorldText(raw?.reason ?? '', 140) ||
+      `Não sinto confiança em ${targetObj?.nickname ?? 'essa pessoa'} aqui dentro.`;
+
+    return {
+      voterId: voter.id,
+      targetId,
+      reason: cleanReason,
+    };
+  });
+
+  const tally: Record<string, number> = {};
+  for (const r of active) {
+    tally[r.id] = 0;
+  }
+  for (const b of ballots) {
+    tally[b.targetId] = (tally[b.targetId] ?? 0) + 1;
+  }
+
+  const maxVotes = Math.max(0, ...Object.values(tally));
+  const topCandidates = active.filter((r) => (tally[r.id] ?? 0) === maxVotes);
+
+  let eliminated = topCandidates[0] ?? active[0];
+  let tieBreakerNote: string | null = null;
+
+  if (topCandidates.length > 1) {
+    const scored = topCandidates.map((c) => ({
+      resident: c,
+      avgAff: getAverageReceivedAffinity(c.id, active),
+    }));
+    scored.sort((a, b) => a.avgAff - b.avgAff);
+    eliminated = scored[0].resident;
+    const summary = scored
+      .map((s) => `${s.resident.nickname}: ${s.avgAff >= 0 ? '+' : ''}${s.avgAff}`)
+      .join(' · ');
+    tieBreakerNote = `Empate em ${maxVotes} votos — desempate pela menor média de afinidade na casa (${summary}).`;
+  }
+
+  const defaultFarewell = `Levo a consciência limpa. Quem ficou nessa casa ainda vai descobrir quem realmente estava mentindo.`;
+  const farewell =
+    sanitizeInWorldText(rawFarewell ?? '', 180) || defaultFarewell;
+
+  return {
+    ballots,
+    tally,
+    eliminatedId: eliminated.id,
+    farewell,
+    tieBreakerNote,
+    apiCalls,
+  };
+}
+
+/**
+ * Generates an intelligent, drama-driven secret vote session for Demo Offline mode.
+ */
+export function generateOfflineVoteSession(house: HouseState): VoteSessionResult {
+  const active = getActiveResidents(house.residents);
+  const rawBallots = active.map((voter, idx) => {
+    const others = active.filter((o) => o.id !== voter.id);
+    const ranked = [...others].sort((a, b) => {
+      const affA = voter.affinities[a.id] ?? 0;
+      const affB = voter.affinities[b.id] ?? 0;
+      return affA - affB;
+    });
+    const target = ranked[0] ?? others[0];
+    const aff = voter.affinities[target.id] ?? 0;
+    const reasons = [
+      aff <= -15
+        ? `O clima com ${target.nickname} já passou do limite; não dá mais para dividir a casa.`
+        : `Sinto que ${target.nickname} esconde coisa demais e muda de discurso a toda hora.`,
+      `Entre todo mundo aqui, ${target.nickname} é quem menos me passa verdade nas conversas.`,
+      `Depois de tudo o que rolou na casa, meu voto vai em ${target.nickname} por falta de confiança.`,
+    ];
+    return {
+      voterId: voter.id,
+      targetId: target.id,
+      reason: reasons[(house.turn + idx) % reasons.length],
+    };
+  });
+
+  const preliminary = resolveVoteSession(house, rawBallots, undefined, 0);
+  const out = active.find((r) => r.id === preliminary.eliminatedId);
+  const farewellMap: Record<string, string> = {
+    carla: 'Eu saio de cabeça erguida, mas abram o olho: deixaram quem mexe nas coisas dos outros aí dentro.',
+    tico: 'Pô, valeu quem fechou comigo de verdade. O resto vai se engolir sozinho nessa casa.',
+    neide: 'Eu vou embora, meu filho, mas anota o que a Dona Neide tá dizendo: tem máscara caindo amanhã.',
+    bruno: 'Papo reto: quem armou pelas costas agora vai ter que sustentar sem mim por perto.',
+    marina: 'Interessante a escolha de vocês. Quando a verdade sobre o Rafa aparecer, lembrem de mim.',
+    rafa: 'Jogada forte, pessoal. Só cuidado com quem sorri no sofá e vota escondido.',
+    julia: 'Eu só queria passar por isso em paz... cuidado na segunda noite, de verdade.',
+    arnaldo: 'Façam as contas quando a geladeira zerar. Ninguém aqui gosta de ouvir a verdade.',
+    bia: 'Tô passada com a falsidade dessa sala! Quem votou em mim não tem coragem de falar na cara.',
+    diego: 'Beleza, eu saio — mas prestem atenção no estalo do alto-falante antes que seja tarde.',
+  };
+
+  return {
+    ...preliminary,
+    farewell:
+      farewellMap[preliminary.eliminatedId] ??
+      `${out?.nickname ?? 'Eu'} saio agora, mas essa casa ainda vai pegar fogo.`,
+  };
+}
+
+/**
+ * Permanently eliminates the voted-out resident from the house and logs an epic Feed card.
+ */
+export function applyElimination(
+  prevState: HouseState,
+  voteResult: VoteSessionResult,
+): HouseState {
+  const target = prevState.residents.find((r) => r.id === voteResult.eliminatedId);
+  if (!target || target.eliminated) return prevState;
+
+  const { clockLabel } = getPhaseFromTurn(prevState.turn);
+  const votesCount = voteResult.tally[target.id] ?? 0;
+
+  const nextResidents = prevState.residents.map((r) => {
+    if (r.id === target.id) {
+      return {
+        ...r,
+        eliminated: true,
+        eliminatedTurn: prevState.turn,
+        occupyingBedId: null,
+        lockedRoomId: null,
+        lockedTurnsRemaining: 0,
+        currentSpeech: '',
+        currentThought: voteResult.farewell,
+      };
+    }
+    if (r.eliminated) return r;
+    return r;
+  });
+
+  const remainingCount = getActiveResidents(nextResidents).length;
+
+  const residentsWithMemory = nextResidents.map((r) => {
+    if (r.eliminated) return r;
+    return {
+      ...r,
+      mood: clamp(r.mood - 5, 0, 100),
+      shortMemory: appendShortMemory(
+        r.shortMemory,
+        `[Eliminação] ${target.nickname} foi eliminado(a) com ${votesCount} voto(s). Restam ${remainingCount} moradores na casa.`,
+      ),
+    };
+  });
+
+  const eventText = `${target.nickname} foi eliminado(a) com ${votesCount} ${
+    votesCount === 1 ? 'voto' : 'votos'
+  } · Restam ${remainingCount} na casa.`;
+
+  const event: DirectorEvent = {
+    id: `elim-${Date.now()}-${target.id}`,
+    turn: prevState.turn,
+    type: 'eliminacao',
+    title: `Eliminação · ${target.nickname}`,
+    message: `${eventText} "${voteResult.farewell}"`,
+  };
+
+  const feedEntry: FeedEntry = {
+    id: event.id,
+    turn: prevState.turn,
+    day: prevState.day,
+    phase: prevState.phase,
+    timestamp: clockLabel,
+    kind: 'elimination',
+    residentId: target.id,
+    residentName: target.nickname,
+    residentColor: target.appearance.shirtColor,
+    roomId: 'sala_estar',
+    speech: voteResult.farewell,
+    eventText,
+    remainingCount,
+  };
+
+  return {
+    ...prevState,
+    activeAnnouncement: event,
+    lastManualEventTurn: prevState.turn,
+    apiCallCount: prevState.apiCallCount + voteResult.apiCalls,
+    residents: residentsWithMemory,
+    feed: [feedEntry, ...prevState.feed].slice(0, MAX_FEED_ENTRIES),
+  };
+}
+
+/**
+ * Provocation 1: Banquet for 1 — gives +30 energy, -40 hunger, +15 mood to one active
+ * resident in front of everyone else (who lose -5 affinity toward the VIP out of envy).
+ */
+export function applyBanquetForOne(
+  prevState: HouseState,
+  targetResidentId: string,
+): HouseState {
+  const target = prevState.residents.find(
+    (r) => r.id === targetResidentId && !r.eliminated,
+  );
+  if (!target) return prevState;
+
+  const { clockLabel } = getPhaseFromTurn(prevState.turn);
+  const title = `Banquete Exclusivo · ${target.nickname}`;
+  const message = `${target.nickname} recebeu um banquete especial na frente de toda a casa — os demais apenas assistiram.`;
+
+  const event: DirectorEvent = {
+    id: `banquet-${Date.now()}`,
+    turn: prevState.turn,
+    type: 'banquete',
+    title,
+    message,
+  };
+
+  const residents = prevState.residents.map((r) => {
+    if (r.eliminated) return r;
+    if (r.id === target.id) {
+      return {
+        ...r,
+        energy: clamp(r.energy + 30, 0, 100),
+        hunger: clamp(r.hunger - 40, 0, 100),
+        mood: clamp(r.mood + 15, 0, 100),
+        shortMemory: appendShortMemory(
+          r.shortMemory,
+          '[Alto-Falante] Você recebeu um Banquete Exclusivo na frente de todos — percebeu os olhares de inveja.',
+        ),
+      };
+    }
+    const nextAff = {
+      ...r.affinities,
+      [target.id]: clamp((r.affinities[target.id] ?? 0) - 5, -100, 100),
+    };
+    return {
+      ...r,
+      mood: clamp(r.mood - 4, 0, 100),
+      affinities: nextAff,
+      shortMemory: appendShortMemory(
+        r.shortMemory,
+        `[Alto-Falante] ${target.nickname} ganhou um banquete exclusivo enquanto o resto da casa ficou olhando.`,
+      ),
+    };
+  });
+
+  const feedEntry: FeedEntry = {
+    id: event.id,
+    turn: prevState.turn,
+    day: prevState.day,
+    phase: prevState.phase,
+    timestamp: clockLabel,
+    kind: 'director',
+    roomId: 'cozinha',
+    residentId: target.id,
+    residentName: target.nickname,
+    residentColor: target.appearance.shirtColor,
+    eventText: `${title} — ${message}`,
+  };
+
+  return {
+    ...prevState,
+    activeAnnouncement: event,
+    lastManualEventTurn: prevState.turn,
+    residents,
+    feed: [feedEntry, ...prevState.feed].slice(0, MAX_FEED_ENTRIES),
+  };
+}
+
+/**
+ * Provocation 2: Lock Duo in Room — moves 2 active residents into Quarto A or Sala do Aviso
+ * and locks them inside for 2 turns to force direct confrontation or alliance.
+ */
+export function applyLockDuoInRoom(
+  prevState: HouseState,
+  residentAId: string,
+  residentBId: string,
+  roomId: 'quarto_a' | 'sala_aviso',
+): HouseState {
+  if (residentAId === residentBId) return prevState;
+  const resA = prevState.residents.find((r) => r.id === residentAId && !r.eliminated);
+  const resB = prevState.residents.find((r) => r.id === residentBId && !r.eliminated);
+  if (!resA || !resB) return prevState;
+
+  const { clockLabel } = getPhaseFromTurn(prevState.turn);
+  const roomTiles = getRoomWalkableTiles(roomId);
+  const tileA = roomTiles[Math.min(1, roomTiles.length - 1)] ?? { x: 3, z: 3 };
+  const tileB =
+    roomTiles.find((t) => t.x !== tileA.x || t.z !== tileA.z) ??
+    roomTiles[0] ?? { x: 4, z: 3 };
+
+  const roomName = ROOMS[roomId].name;
+  const title = `Dupla Trancada · ${roomName}`;
+  const message = `As trancas bateram! ${resA.nickname} e ${resB.nickname} foram trancados juntos em ${roomName} por 2 momentos.`;
+
+  const event: DirectorEvent = {
+    id: `lock-${Date.now()}`,
+    turn: prevState.turn,
+    type: 'trancar',
+    title,
+    message,
+  };
+
+  const residents = prevState.residents.map((r) => {
+    if (r.eliminated) return r;
+    if (r.id === resA.id || r.id === resB.id) {
+      const partner = r.id === resA.id ? resB : resA;
+      const dest = r.id === resA.id ? tileA : tileB;
+      return {
+        ...r,
+        position: { ...dest },
+        path: [dest],
+        roomId,
+        occupyingBedId: null,
+        lockedRoomId: roomId,
+        lockedTurnsRemaining: 2,
+        mood: clamp(r.mood - 5, 0, 100),
+        shortMemory: appendShortMemory(
+          r.shortMemory,
+          `[Alto-Falante] Você foi trancado(a) com ${partner.nickname} em ${roomName} por 2 momentos!`,
+        ),
+      };
+    }
+    return {
+      ...r,
+      shortMemory: appendShortMemory(
+        r.shortMemory,
+        `[Alto-Falante] ${resA.nickname} e ${resB.nickname} ficaram trancados juntos em ${roomName}.`,
+      ),
+    };
+  });
+
+  const feedEntry: FeedEntry = {
+    id: event.id,
+    turn: prevState.turn,
+    day: prevState.day,
+    phase: prevState.phase,
+    timestamp: clockLabel,
+    kind: 'director',
+    roomId,
+    eventText: `${title} — ${message}`,
+  };
+
+  return {
+    ...prevState,
+    activeAnnouncement: event,
+    lastManualEventTurn: prevState.turn,
+    residents,
+    feed: [feedEntry, ...prevState.feed].slice(0, MAX_FEED_ENTRIES),
+  };
+}
+
+export const HOUSE_SECRET_CLUES: Array<{ id: string; title: string; message: string }> = [
+  {
+    id: 'clue_mala',
+    title: 'Pista no Alto-Falante · Mala no Quarto A',
+    message:
+      'Recado curto no alto-falante: "Alguém escondeu comida particular dentro de uma mala no Quarto A desde o primeiro dia."',
+  },
+  {
+    id: 'clue_bilhete',
+    title: 'Pista no Alto-Falante · Bilhete Dobrado',
+    message:
+      'Recado curto no alto-falante: "Um bilhete escrito \'Cuidado na segunda noite\' foi encontrado perto do banheiro — e ainda está no bolso de alguém."',
+  },
+  {
+    id: 'clue_passado',
+    title: 'Pista no Alto-Falante · Velhos Conhecidos',
+    message:
+      'Recado curto no alto-falante: "Dois moradores desta casa já se conheciam lá fora antes da porta se fechar — e fingiram ser estranhos."',
+  },
+  {
+    id: 'clue_lixo',
+    title: 'Pista no Alto-Falante · Embalagem na Sala',
+    message:
+      'Recado curto no alto-falante: "Apareceu no lixo da Sala uma embalagem que não veio da geladeira da cozinha."',
+  },
+  {
+    id: 'clue_estalo',
+    title: 'Pista no Alto-Falante · Estalo Metálico',
+    message:
+      'Recado curto no alto-falante: "Toda vez que o relé da Sala do Aviso estala sozinho, alguém na casa acabou de quebrar uma promessa."',
+  },
+  {
+    id: 'clue_madrugada',
+    title: 'Pista no Alto-Falante · Cochicho da Madrugada',
+    message:
+      'Recado curto no alto-falante: "Dois moradores cochicharam perto do Quarto A antes de clarear combinando quem isolar na primeira votação."',
+  },
+];
+
+/**
+ * Provocation 3: Drop Secret Clue — chooses an unexplored true partial clue about a house
+ * secret and broadcasts it through Sala do Aviso without naming names.
+ */
+export function applyDropSecretClue(prevState: HouseState): HouseState {
+  const used = new Set(prevState.usedClueIds ?? []);
+  const unused = HOUSE_SECRET_CLUES.filter((c) => !used.has(c.id));
+  const chosen =
+    unused.length > 0
+      ? unused[0]
+      : HOUSE_SECRET_CLUES[prevState.turn % HOUSE_SECRET_CLUES.length];
+
+  const { clockLabel } = getPhaseFromTurn(prevState.turn);
+  const event: DirectorEvent = {
+    id: `clue-${Date.now()}-${chosen.id}`,
+    turn: prevState.turn,
+    type: 'pista',
+    title: chosen.title,
+    message: chosen.message,
+  };
+
+  const residents = prevState.residents.map((r) => {
+    if (r.eliminated) return r;
+    return {
+      ...r,
+      mood: clamp(r.mood - 4, 0, 100),
+      shortMemory: appendShortMemory(
+        r.shortMemory,
+        `[Alto-Falante · Pista] ${chosen.message}`,
+      ),
+    };
+  });
+
+  const feedEntry: FeedEntry = {
+    id: event.id,
+    turn: prevState.turn,
+    day: prevState.day,
+    phase: prevState.phase,
+    timestamp: clockLabel,
+    kind: 'director',
+    roomId: 'sala_aviso',
+    eventText: `${chosen.title} — ${chosen.message}`,
+  };
+
+  const nextUsed = used.has(chosen.id)
+    ? [...(prevState.usedClueIds ?? [])]
+    : [...(prevState.usedClueIds ?? []), chosen.id];
+
+  return {
+    ...prevState,
+    usedClueIds: nextUsed,
+    activeAnnouncement: event,
+    lastManualEventTurn: prevState.turn,
+    residents,
+    feed: [feedEntry, ...prevState.feed].slice(0, MAX_FEED_ENTRIES),
+  };
+}
+
+export interface HouseThermometer {
+  mostLoved: { resident: ResidentState; score: number } | null;
+  houseTarget: { resident: ResidentState; score: number } | null;
+  topDuo: { a: ResidentState; b: ResidentState; score: number } | null;
+}
+
+/**
+ * Local zero-API House Thermometer calculated strictly across active residents.
+ */
+export function computeHouseThermometer(
+  residents: ResidentState[],
+): HouseThermometer {
+  const active = getActiveResidents(residents);
+  if (active.length === 0) {
+    return { mostLoved: null, houseTarget: null, topDuo: null };
+  }
+
+  const scored = active.map((r) => ({
+    resident: r,
+    score: getAverageReceivedAffinity(r.id, active),
+  }));
+  scored.sort((a, b) => b.score - a.score);
+
+  const mostLoved = scored[0] ?? null;
+  const houseTarget = scored[scored.length - 1] ?? null;
+
+  let topDuo: HouseThermometer['topDuo'] = null;
+  for (let i = 0; i < active.length; i++) {
+    for (let j = i + 1; j < active.length; j++) {
+      const a = active[i];
+      const b = active[j];
+      const mutual = Math.round(
+        ((a.affinities[b.id] ?? 0) + (b.affinities[a.id] ?? 0)) / 2,
+      );
+      if (!topDuo || mutual > topDuo.score) {
+        topDuo = { a, b, score: mutual };
+      }
+    }
+  }
+
+  return { mostLoved, houseTarget, topDuo };
 }

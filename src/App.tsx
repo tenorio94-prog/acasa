@@ -3,17 +3,26 @@ import { ConfessionalModal } from './components/ConfessionalModal';
 import { House3D, type CameraPreset } from './components/House3D';
 import { BroadcastBottomDock, HUD, type SidebarTab } from './components/HUD';
 import { ResidentEditorModal } from './components/ResidentEditorModal';
+import { VoteCeremonyModal } from './components/VoteCeremonyModal';
 import {
   executeSimulationTurn,
   requestConfessionalResponse,
+  requestVoteSession,
 } from './simulation/apiClient';
 import { buildTurnBeats } from './simulation/broadcast';
 import {
+  applyBanquetForOne,
   applyConfessionalEntry,
   applyDirectorEvent,
+  applyDropSecretClue,
+  applyElimination,
+  applyLeakToSpeaker,
+  applyLockDuoInRoom,
   applyTurnDecisions,
   createInitialHouseState,
   generateOfflineDecisions,
+  generateOfflineVoteSession,
+  getActiveResidents,
 } from './simulation/rules';
 import {
   loadHouseState,
@@ -22,10 +31,12 @@ import {
 } from './simulation/storage';
 import type {
   DirectorEvent,
+  FeedEntry,
   GeminiModelId,
   HouseState,
   ResidentState,
   SimulationMode,
+  VoteSessionResult,
 } from './simulation/types';
 import { soundFX } from './utils/soundEffects';
 
@@ -51,6 +62,10 @@ export default function App() {
   const [confessionalResidentId, setConfessionalResidentId] = useState<
     string | null
   >(null);
+  const [voteModalOpen, setVoteModalOpen] = useState(false);
+  const [voteLoading, setVoteLoading] = useState(false);
+  const [voteError, setVoteError] = useState<string | null>(null);
+  const [voteResult, setVoteResult] = useState<VoteSessionResult | null>(null);
   const [isMuted, setIsMuted] = useState(false);
   const [turnError, setTurnError] = useState<string | null>(null);
 
@@ -153,6 +168,38 @@ export default function App() {
     [],
   );
 
+  const startVoteSession = useCallback(async (snapshot?: HouseState) => {
+    const targetHouse = snapshot ?? houseRef.current;
+    if (getActiveResidents(targetHouse.residents).length < 2) return;
+
+    soundFX.unlock();
+    soundFX.playSpeakerChime();
+    setIsPlaying(false);
+    setVoteModalOpen(true);
+    setVoteLoading(true);
+    setVoteError(null);
+    setVoteResult(null);
+
+    try {
+      const result = await requestVoteSession(targetHouse);
+      if (result.apiCalls > 0) {
+        setHouse((prev) => ({
+          ...prev,
+          apiCallCount: prev.apiCallCount + result.apiCalls,
+        }));
+      }
+      setVoteResult(result);
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Erro ao apurar os votos com o Gemini.';
+      setVoteError(msg);
+    } finally {
+      setVoteLoading(false);
+    }
+  }, []);
+
   const runNextTurn = useCallback(async () => {
     if (runningRef.current) return;
     runningRef.current = true;
@@ -163,11 +210,18 @@ export default function App() {
       const current = houseRef.current;
       const prevLen = current.feed.length;
       const { decisions, apiCalls } = await executeSimulationTurn(current);
-      setHouse((prev) => {
-        const next = applyTurnDecisions(prev, decisions, apiCalls);
-        countRelevantNewEntries(prevLen, next);
-        return next;
-      });
+      const next = applyTurnDecisions(current, decisions, apiCalls);
+      setHouse(next);
+      countRelevantNewEntries(prevLen, next);
+
+      // Automatically open Secret Voting Ceremony when T10 trust meeting triggers
+      if (
+        next.turn === 10 &&
+        next.activeAnnouncement?.type === 'votacao' &&
+        getActiveResidents(next.residents).length >= 2
+      ) {
+        void startVoteSession(next);
+      }
     } catch (err) {
       const msg =
         err instanceof Error
@@ -179,18 +233,24 @@ export default function App() {
       runningRef.current = false;
       setIsRunningTurn(false);
     }
-  }, [countRelevantNewEntries]);
+  }, [countRelevantNewEntries, startVoteSession]);
 
   const handleFallbackTurn = useCallback(() => {
     setTurnError(null);
-    setHouse((prev) => {
-      const prevLen = prev.feed.length;
-      const offlineDecisions = generateOfflineDecisions(prev);
-      const next = applyTurnDecisions(prev, offlineDecisions, 0);
-      countRelevantNewEntries(prevLen, next);
-      return next;
-    });
-  }, [countRelevantNewEntries]);
+    const prev = houseRef.current;
+    const prevLen = prev.feed.length;
+    const offlineDecisions = generateOfflineDecisions(prev);
+    const next = applyTurnDecisions(prev, offlineDecisions, 0);
+    setHouse(next);
+    countRelevantNewEntries(prevLen, next);
+    if (
+      next.turn === 10 &&
+      next.activeAnnouncement?.type === 'votacao' &&
+      getActiveResidents(next.residents).length >= 2
+    ) {
+      void startVoteSession(next);
+    }
+  }, [countRelevantNewEntries, startVoteSession]);
 
   // Sequential Scene Beat Playback (~3.5s per scene in 1x, ~2.0s in 2x)
   useEffect(() => {
@@ -263,10 +323,77 @@ export default function App() {
         }
         return next;
       });
+      setDirectorTvMode(true);
       setActiveTab('feed');
     },
     [],
   );
+
+  const handleLeakEntry = useCallback((entry: FeedEntry, anonymous: boolean) => {
+    soundFX.unlock();
+    soundFX.playSpeakerChime();
+    setHouse((prev) => {
+      const next = applyLeakToSpeaker(prev, entry, anonymous);
+      if (!sidebarOpenRef.current) {
+        setUnreadCount((c) => c + 1);
+      }
+      return next;
+    });
+    setDirectorTvMode(true);
+    setSelectedResidentId(null);
+    setActiveTab('feed');
+  }, []);
+
+  const handleBanquetForOne = useCallback((residentId: string) => {
+    soundFX.unlock();
+    soundFX.playSpeakerChime();
+    setHouse((prev) => applyBanquetForOne(prev, residentId));
+    setDirectorTvMode(true);
+    setActiveTab('feed');
+  }, []);
+
+  const handleLockDuo = useCallback(
+    (
+      residentAId: string,
+      residentBId: string,
+      roomId: 'quarto_a' | 'sala_aviso',
+    ) => {
+      soundFX.unlock();
+      soundFX.playSpeakerChime();
+      setHouse((prev) =>
+        applyLockDuoInRoom(prev, residentAId, residentBId, roomId),
+      );
+      setDirectorTvMode(true);
+      setActiveTab('feed');
+    },
+    [],
+  );
+
+  const handleDropSecretClue = useCallback(() => {
+    soundFX.unlock();
+    soundFX.playSpeakerChime();
+    setHouse((prev) => applyDropSecretClue(prev));
+    setDirectorTvMode(true);
+    setSelectedResidentId(null);
+    setActiveTab('feed');
+  }, []);
+
+  const handleConfirmElimination = useCallback((result: VoteSessionResult) => {
+    soundFX.playSpeakerChime();
+    setHouse((prev) => applyElimination(prev, result));
+    setVoteModalOpen(false);
+    setVoteResult(null);
+    setVoteError(null);
+    setDirectorTvMode(true);
+    setActiveTab('feed');
+    setSidebarOpen(true);
+  }, []);
+
+  const handleFallbackOfflineVote = useCallback(() => {
+    setVoteError(null);
+    const offlineResult = generateOfflineVoteSession(houseRef.current);
+    setVoteResult(offlineResult);
+  }, []);
 
   const handleOpenConfessional = useCallback((residentId: string) => {
     soundFX.unlock();
@@ -276,7 +403,8 @@ export default function App() {
       wasDirectorTvBeforeConfessionalRef.current = prev;
       return false;
     });
-    setSelectedResidentId(null);
+    // Preserve selectedResidentId so the Morador tab behind the modal stays synced on this resident!
+    setSelectedResidentId(residentId);
     setCameraPreset('sala_aviso');
     setCameraPresetVersion((v) => v + 1);
     setConfessionalResidentId(residentId);
@@ -417,6 +545,11 @@ export default function App() {
         onChangeTab={setActiveTab}
         onToggleSidebar={() => setSidebarOpen((o) => !o)}
         onTriggerDirectorEvent={handleTriggerDirectorEvent}
+        onLeakEntry={handleLeakEntry}
+        onStartVote={() => void startVoteSession()}
+        onBanquetForOne={handleBanquetForOne}
+        onLockDuo={handleLockDuo}
+        onDropSecretClue={handleDropSecretClue}
         onExportSave={handleExportSave}
         onImportSave={handleImportSave}
         onResetHouse={handleResetHouse}
@@ -482,6 +615,21 @@ export default function App() {
         isOfflineMode={house.mode === 'offline'}
         onClose={handleCloseConfessional}
         onSubmitQuestion={handleSubmitConfessional}
+      />
+
+      <VoteCeremonyModal
+        isOpen={voteModalOpen}
+        residents={house.residents}
+        isLoading={voteLoading}
+        error={voteError}
+        voteResult={voteResult}
+        onClose={() => {
+          setVoteModalOpen(false);
+          setVoteError(null);
+        }}
+        onRetryVote={() => void startVoteSession()}
+        onFallbackOfflineVote={handleFallbackOfflineVote}
+        onConfirmElimination={handleConfirmElimination}
       />
     </div>
   );
