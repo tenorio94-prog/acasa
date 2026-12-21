@@ -1,0 +1,8 @@
+{
+  "name": "A Casa",
+  "description": "Simulação social autônoma em 3D isométrico estilo maquete com 10 moradores controlados por turnos.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

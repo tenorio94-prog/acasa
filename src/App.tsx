@@ -1,0 +1,488 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ConfessionalModal } from './components/ConfessionalModal';
+import { House3D, type CameraPreset } from './components/House3D';
+import { BroadcastBottomDock, HUD, type SidebarTab } from './components/HUD';
+import { ResidentEditorModal } from './components/ResidentEditorModal';
+import {
+  executeSimulationTurn,
+  requestConfessionalResponse,
+} from './simulation/apiClient';
+import { buildTurnBeats } from './simulation/broadcast';
+import {
+  applyConfessionalEntry,
+  applyDirectorEvent,
+  applyTurnDecisions,
+  createInitialHouseState,
+  generateOfflineDecisions,
+} from './simulation/rules';
+import {
+  loadHouseState,
+  parseImportedSave,
+  saveHouseState,
+} from './simulation/storage';
+import type {
+  DirectorEvent,
+  GeminiModelId,
+  HouseState,
+  ResidentState,
+  SimulationMode,
+} from './simulation/types';
+import { soundFX } from './utils/soundEffects';
+
+export default function App() {
+  const [house, setHouse] = useState<HouseState>(() => loadHouseState());
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [isRunningTurn, setIsRunningTurn] = useState(false);
+  const [speedMultiplier, setSpeedMultiplier] = useState<1 | 2>(1);
+  const [selectedResidentId, setSelectedResidentId] = useState<string | null>(
+    null,
+  );
+  const [activeTab, setActiveTab] = useState<SidebarTab>('feed');
+  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [unreadCount, setUnreadCount] = useState(0);
+  const [showBubbles, setShowBubbles] = useState(true);
+  const [directorTvMode, setDirectorTvMode] = useState(true);
+  const [activeBeatIndex, setActiveBeatIndex] = useState(0);
+  const [beatPaused, setBeatPaused] = useState(false);
+  const [cameraPreset, setCameraPreset] = useState<CameraPreset>('overview');
+  const [cameraPresetVersion, setCameraPresetVersion] = useState(0);
+  const [editorOpen, setEditorOpen] = useState(false);
+  const [editorResidentId, setEditorResidentId] = useState<string | null>(null);
+  const [confessionalResidentId, setConfessionalResidentId] = useState<
+    string | null
+  >(null);
+  const [isMuted, setIsMuted] = useState(false);
+  const [turnError, setTurnError] = useState<string | null>(null);
+
+  const houseRef = useRef(house);
+  houseRef.current = house;
+  const sidebarOpenRef = useRef(sidebarOpen);
+  sidebarOpenRef.current = sidebarOpen;
+  const runningRef = useRef(false);
+  const lastAudioBeatRef = useRef<string>('');
+  const wasDirectorTvBeforeConfessionalRef = useRef(true);
+  const lastAnnouncementIdRef = useRef<string | null>(
+    house.activeAnnouncement?.id ?? null,
+  );
+
+  // Unlock Web Audio context cleanly on first user interaction
+  useEffect(() => {
+    const unlockOnce = () => {
+      soundFX.unlock();
+    };
+    window.addEventListener('pointerdown', unlockOnce, { passive: true });
+    return () => window.removeEventListener('pointerdown', unlockOnce);
+  }, []);
+
+  // Sync mute toggle with Web Audio engine
+  useEffect(() => {
+    soundFX.setMuted(isMuted);
+  }, [isMuted]);
+
+  // Automatic localStorage persistence
+  useEffect(() => {
+    saveHouseState(house);
+  }, [house]);
+
+  // Build prioritized scene beats for the current turn (1 to 5 scenes)
+  const beats = useMemo(
+    () => buildTurnBeats(house.turn, house.feed, house.residents),
+    [house.turn, house.feed, house.residents],
+  );
+
+  // Reset beat index to scene 1 whenever a new turn or Director announcement arrives
+  const beatSignature = `${house.turn}:${house.activeAnnouncement?.id ?? ''}`;
+  useEffect(() => {
+    setActiveBeatIndex(0);
+    setBeatPaused(false);
+  }, [beatSignature]);
+
+  // Clamp beat index defensively
+  const safeBeatIndex =
+    beats.length > 0 ? Math.min(activeBeatIndex, beats.length - 1) : 0;
+  const activeBeat = beats[safeBeatIndex] ?? null;
+
+  // Play subtle synthetic audio cues when Director TV scenes or speaker announcements change
+  useEffect(() => {
+    const annId = house.activeAnnouncement?.id ?? null;
+    if (annId && annId !== lastAnnouncementIdRef.current) {
+      lastAnnouncementIdRef.current = annId;
+      soundFX.playSpeakerChime();
+    }
+  }, [house.activeAnnouncement?.id]);
+
+  useEffect(() => {
+    if (!directorTvMode || !activeBeat) return;
+    if (activeBeat.turn <= 1 && !activeBeat.primaryResidentId) return;
+    if (lastAudioBeatRef.current === activeBeat.id) return;
+    lastAudioBeatRef.current = activeBeat.id;
+
+    if (activeBeat.kind === 'whisper') {
+      soundFX.playSecretTone();
+    } else if (activeBeat.kind === 'director') {
+      soundFX.playSpeakerChime();
+    } else if (activeBeat.kind === 'speech' || activeBeat.kind === 'house') {
+      soundFX.playScenePop();
+    }
+  }, [directorTvMode, activeBeat]);
+
+  // Clear unread badge whenever sidebar opens
+  useEffect(() => {
+    if (sidebarOpen) {
+      setUnreadCount(0);
+    }
+  }, [sidebarOpen]);
+
+  const countRelevantNewEntries = useCallback(
+    (prevFeedLen: number, nextState: HouseState) => {
+      if (sidebarOpenRef.current) return;
+      const newCount = nextState.feed
+        .filter((e) => e.turn === nextState.turn)
+        .filter(
+          (e) =>
+            e.kind === 'director' ||
+            e.kind === 'house' ||
+            e.kind === 'confessional' ||
+            Boolean(e.speech) ||
+            e.action === 'sussurrar',
+        ).length;
+      if (newCount > 0 || nextState.feed.length > prevFeedLen) {
+        setUnreadCount((c) => c + Math.max(1, newCount));
+      }
+    },
+    [],
+  );
+
+  const runNextTurn = useCallback(async () => {
+    if (runningRef.current) return;
+    runningRef.current = true;
+    setIsRunningTurn(true);
+    setTurnError(null);
+
+    try {
+      const current = houseRef.current;
+      const prevLen = current.feed.length;
+      const { decisions, apiCalls } = await executeSimulationTurn(current);
+      setHouse((prev) => {
+        const next = applyTurnDecisions(prev, decisions, apiCalls);
+        countRelevantNewEntries(prevLen, next);
+        return next;
+      });
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Erro ao executar o turno. Tente novamente ou continue no modo local.';
+      setTurnError(msg);
+      setIsPlaying(false);
+    } finally {
+      runningRef.current = false;
+      setIsRunningTurn(false);
+    }
+  }, [countRelevantNewEntries]);
+
+  const handleFallbackTurn = useCallback(() => {
+    setTurnError(null);
+    setHouse((prev) => {
+      const prevLen = prev.feed.length;
+      const offlineDecisions = generateOfflineDecisions(prev);
+      const next = applyTurnDecisions(prev, offlineDecisions, 0);
+      countRelevantNewEntries(prevLen, next);
+      return next;
+    });
+  }, [countRelevantNewEntries]);
+
+  // Sequential Scene Beat Playback (~3.5s per scene in 1x, ~2.0s in 2x)
+  useEffect(() => {
+    if (!directorTvMode) return;
+    if (beatPaused && !isPlaying) return;
+    if (isRunningTurn) return;
+
+    const beatMs = speedMultiplier === 2 ? 2000 : 3500;
+    const hasMoreBeats = safeBeatIndex < beats.length - 1;
+
+    if (hasMoreBeats) {
+      const timer = window.setTimeout(() => {
+        setActiveBeatIndex((idx) => Math.min(idx + 1, beats.length - 1));
+      }, beatMs);
+      return () => window.clearTimeout(timer);
+    }
+
+    if (isPlaying) {
+      const timer = window.setTimeout(() => {
+        if (!runningRef.current) {
+          void runNextTurn();
+        }
+      }, beatMs);
+      return () => window.clearTimeout(timer);
+    }
+  }, [
+    directorTvMode,
+    beatPaused,
+    isPlaying,
+    isRunningTurn,
+    speedMultiplier,
+    safeBeatIndex,
+    beats.length,
+    runNextTurn,
+  ]);
+
+  // Auto-play loop when in Visão Livre
+  useEffect(() => {
+    if (!isPlaying || directorTvMode) return;
+    const baseMs = house.mode === 'offline' ? 2800 : 5200;
+    const intervalMs = Math.round(baseMs / speedMultiplier);
+    const id = window.setInterval(() => {
+      if (!runningRef.current) {
+        void runNextTurn();
+      }
+    }, intervalMs);
+    return () => window.clearInterval(id);
+  }, [isPlaying, directorTvMode, speedMultiplier, house.mode, runNextTurn]);
+
+  const handleSelectResident = useCallback((id: string) => {
+    setSelectedResidentId(id);
+    setActiveTab('morador');
+    setSidebarOpen(true);
+  }, []);
+
+  const handleSaveResident = useCallback((updated: ResidentState) => {
+    setHouse((prev) => ({
+      ...prev,
+      residents: prev.residents.map((r) => (r.id === updated.id ? updated : r)),
+    }));
+  }, []);
+
+  const handleTriggerDirectorEvent = useCallback(
+    (type: DirectorEvent['type'], title: string, message: string) => {
+      soundFX.playSpeakerChime();
+      setHouse((prev) => {
+        const next = applyDirectorEvent(prev, type, title, message);
+        if (!sidebarOpenRef.current) {
+          setUnreadCount((c) => c + 1);
+        }
+        return next;
+      });
+      setActiveTab('feed');
+    },
+    [],
+  );
+
+  const handleOpenConfessional = useCallback((residentId: string) => {
+    soundFX.unlock();
+    soundFX.playSpeakerChime();
+    setIsPlaying(false);
+    setDirectorTvMode((prev) => {
+      wasDirectorTvBeforeConfessionalRef.current = prev;
+      return false;
+    });
+    setSelectedResidentId(null);
+    setCameraPreset('sala_aviso');
+    setCameraPresetVersion((v) => v + 1);
+    setConfessionalResidentId(residentId);
+  }, []);
+
+  const handleCloseConfessional = useCallback(() => {
+    setConfessionalResidentId(null);
+    if (wasDirectorTvBeforeConfessionalRef.current) {
+      setDirectorTvMode(true);
+      setCameraPreset('overview');
+      setCameraPresetVersion((v) => v + 1);
+    }
+  }, []);
+
+  const handleSubmitConfessional = useCallback(
+    async (resident: ResidentState, question: string) => {
+      const current = houseRef.current;
+      const result = await requestConfessionalResponse(
+        current,
+        resident,
+        question,
+      );
+      setHouse((prev) =>
+        applyConfessionalEntry(
+          prev,
+          resident.id,
+          question,
+          result.answer,
+          result.thought,
+          result.apiCalls,
+        ),
+      );
+      setActiveTab('feed');
+      setSidebarOpen(true);
+      return { answer: result.answer, thought: result.thought };
+    },
+    [],
+  );
+
+  const handleExportSave = useCallback(() => {
+    const blob = new Blob([JSON.stringify(houseRef.current, null, 2)], {
+      type: 'application/json',
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `a-casa-dia${houseRef.current.day}-turno${houseRef.current.turn}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }, []);
+
+  const handleImportSave = useCallback((jsonText: string): boolean => {
+    const parsed = parseImportedSave(jsonText);
+    if (!parsed) return false;
+    setIsPlaying(false);
+    setTurnError(null);
+    setHouse(parsed);
+    setUnreadCount(0);
+    return true;
+  }, []);
+
+  const handleResetHouse = useCallback(() => {
+    setIsPlaying(false);
+    setTurnError(null);
+    const fresh = createInitialHouseState();
+    setHouse(fresh);
+    setSelectedResidentId(null);
+    setConfessionalResidentId(null);
+    setUnreadCount(0);
+    setCameraPreset('overview');
+    setCameraPresetVersion((v) => v + 1);
+  }, []);
+
+  const handleSelectCameraPreset = useCallback((preset: CameraPreset) => {
+    setSelectedResidentId(null);
+    setDirectorTvMode(false);
+    setCameraPreset(preset);
+    setCameraPresetVersion((v) => v + 1);
+  }, []);
+
+  const handleToggleDirectorTv = useCallback(() => {
+    setDirectorTvMode((prev) => {
+      const next = !prev;
+      if (next) {
+        setSelectedResidentId(null);
+        setBeatPaused(false);
+      }
+      return next;
+    });
+  }, []);
+
+  const confessionalResident = confessionalResidentId
+    ? house.residents.find((r) => r.id === confessionalResidentId) ?? null
+    : null;
+
+  return (
+    <div
+      className="flex h-screen w-screen flex-col overflow-hidden bg-[#0a0f1c] text-[#f8f6f0]"
+      data-turn={house.turn}
+      data-phase={house.phase}
+      data-mode={house.mode}
+    >
+      <HUD
+        house={house}
+        isPlaying={isPlaying}
+        isRunningTurn={isRunningTurn}
+        speedMultiplier={speedMultiplier}
+        selectedResidentId={selectedResidentId}
+        activeTab={activeTab}
+        sidebarOpen={sidebarOpen}
+        unreadCount={unreadCount}
+        turnError={turnError}
+        isMuted={isMuted}
+        onTogglePlay={() => setIsPlaying((p) => !p)}
+        onNextTurn={() => void runNextTurn()}
+        onFallbackTurn={handleFallbackTurn}
+        onDismissError={() => setTurnError(null)}
+        onChangeSpeed={setSpeedMultiplier}
+        onChangeMode={(mode: SimulationMode) =>
+          setHouse((prev) => ({ ...prev, mode }))
+        }
+        onChangeModel={(model: GeminiModelId) =>
+          setHouse((prev) => ({ ...prev, model }))
+        }
+        onChangeHybridDelay={(hybridDelayMs: number) =>
+          setHouse((prev) => ({ ...prev, hybridDelayMs }))
+        }
+        onToggleMute={() => {
+          soundFX.unlock();
+          setIsMuted((m) => !m);
+        }}
+        onOpenEditor={(id) => {
+          setEditorResidentId(id ?? selectedResidentId ?? 'carla');
+          setEditorOpen(true);
+        }}
+        onOpenConfessional={handleOpenConfessional}
+        onSelectResident={handleSelectResident}
+        onChangeTab={setActiveTab}
+        onToggleSidebar={() => setSidebarOpen((o) => !o)}
+        onTriggerDirectorEvent={handleTriggerDirectorEvent}
+        onExportSave={handleExportSave}
+        onImportSave={handleImportSave}
+        onResetHouse={handleResetHouse}
+      />
+
+      {/* Main 3D Stage + Centered Broadcast Bottom Dock */}
+      <main
+        className={`relative min-h-0 flex-1 transition-[padding] duration-200 ${
+          sidebarOpen ? 'lg:pr-[392px]' : ''
+        }`}
+      >
+        <div className="relative h-full w-full">
+          <House3D
+            house={house}
+            selectedResidentId={selectedResidentId}
+            cameraPreset={cameraPreset}
+            cameraPresetVersion={cameraPresetVersion}
+            directorTvMode={directorTvMode}
+            activeBeat={activeBeat}
+            showBubbles={showBubbles}
+            onSelectResident={handleSelectResident}
+          />
+
+          <BroadcastBottomDock
+            directorTvMode={directorTvMode}
+            cameraPreset={cameraPreset}
+            showBubbles={showBubbles}
+            beats={beats}
+            activeBeatIndex={safeBeatIndex}
+            beatPaused={beatPaused}
+            onToggleDirectorTv={handleToggleDirectorTv}
+            onSelectCameraPreset={handleSelectCameraPreset}
+            onToggleBubbles={() => setShowBubbles((b) => !b)}
+            onPrevBeat={() => {
+              setBeatPaused(true);
+              setActiveBeatIndex((i) =>
+                i > 0 ? i - 1 : Math.max(0, beats.length - 1),
+              );
+            }}
+            onNextBeat={() => {
+              setBeatPaused(true);
+              setActiveBeatIndex((i) =>
+                beats.length > 0 ? (i + 1) % beats.length : 0,
+              );
+            }}
+            onToggleBeatPause={() => setBeatPaused((p) => !p)}
+            onSelectResident={handleSelectResident}
+          />
+        </div>
+      </main>
+
+      <ResidentEditorModal
+        isOpen={editorOpen}
+        residents={house.residents}
+        initialResidentId={editorResidentId}
+        onClose={() => setEditorOpen(false)}
+        onSaveResident={handleSaveResident}
+      />
+
+      <ConfessionalModal
+        isOpen={Boolean(confessionalResident)}
+        resident={confessionalResident}
+        isOfflineMode={house.mode === 'offline'}
+        onClose={handleCloseConfessional}
+        onSubmitQuestion={handleSubmitConfessional}
+      />
+    </div>
+  );
+}
